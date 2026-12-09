@@ -352,6 +352,11 @@ class BrowserViewModel(
         settingsRepository.setAdBlockEnabled(enabled)
     }
 
+    fun setAdblockProfile(profile: String) {
+        settingsRepository.setAdblockProfile(profile)
+        AdBlockEngine.setProfile(profile)
+    }
+
     fun toggleUserScript(enabled: Boolean) {
         settingsRepository.setUserScriptEnabled(enabled)
     }

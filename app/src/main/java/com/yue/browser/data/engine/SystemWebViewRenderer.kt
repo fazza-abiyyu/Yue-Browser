@@ -36,7 +36,8 @@ fun SystemWebViewRenderer(
             // NOTE: only fire on ACTION_UP/CANCEL (not DOWN). Firing on DOWN recomposes the tree
             // and can resize the WebView mid-gesture, shifting hit targets under the finger — the
             // user experiences this as a "ghost tap": a scroll ends up registering as a click.
-            wv.setOnTouchListener { _, event ->
+            wv.setOnTouchListener { v, event ->
+                com.yue.browser.data.engine.LongPressMediaMenu.onTouch(v, event)
                 if (event.actionMasked == MotionEvent.ACTION_UP ||
                     event.actionMasked == MotionEvent.ACTION_CANCEL
                 ) {

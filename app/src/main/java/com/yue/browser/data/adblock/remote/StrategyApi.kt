@@ -93,7 +93,8 @@ class StrategyApi(
                         input.copyTo(output)
                     }
                 }
-                destFile.exists() && destFile.length() > 0
+                // Empty rule files are valid — a 0-byte response still counts as success
+                destFile.exists()
             } else {
                 false
             }
@@ -121,6 +122,7 @@ class StrategyApi(
                 dangerousElements = parseRuleInfo(rules.optJSONObject("dangerousElements") ?: JSONObject()),
                 gamblingModerate = parseRuleInfo(rules.optJSONObject("gamblingModerate") ?: JSONObject()),
                 gamblingStrict = parseRuleInfo(rules.optJSONObject("gamblingStrict") ?: JSONObject()),
+                cookieBannerSelectors = parseRuleInfo(rules.optJSONObject("cookieBannerSelectors") ?: JSONObject()),
             ),
             availableProfiles = json.optJSONArray("availableProfiles")?.let { arr ->
                 (0 until arr.length()).map { arr.getString(it) }

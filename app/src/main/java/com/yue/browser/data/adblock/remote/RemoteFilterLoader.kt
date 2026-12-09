@@ -53,6 +53,11 @@ class RemoteFilterLoader(
         File(context.cacheDir, "adblock_remote").apply { mkdirs() }
     }
 
+    /** Re-add hosts from disk cache — used after hostBlocker.clearHosts() wipes all layers. */
+    fun addCachedHosts() {
+        scope.launch { loadFromCache() }
+    }
+
     fun loadIfNeeded() {
         val lastDownload = prefs.getLong(KEY_LAST_DOWNLOAD, 0L)
         val now = System.currentTimeMillis()

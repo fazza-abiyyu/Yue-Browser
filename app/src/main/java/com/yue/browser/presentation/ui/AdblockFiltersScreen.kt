@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yue.browser.presentation.BrowserViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun AdblockFiltersScreen(
     viewModel: BrowserViewModel,
@@ -91,6 +91,34 @@ fun AdblockFiltersScreen(
                 .padding(paddingValues),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
+            // Filtering mode (remote policy profile)
+            item { SectionLabel(stringResource(R.string.adblock_profile_title)) }
+            item {
+                val profiles = listOf(
+                    "balanced" to R.string.adblock_profile_balanced,
+                    "aggressive" to R.string.adblock_profile_aggressive,
+                    "minimal" to R.string.adblock_profile_minimal,
+                    "anti-judol" to R.string.adblock_profile_anti_judol,
+                    "streaming" to R.string.adblock_profile_streaming,
+                )
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    profiles.forEach { (id, labelRes) ->
+                        val selected = settings.adblockProfile == id
+                        FilterChip(
+                            selected = selected,
+                            onClick = { viewModel.setAdblockProfile(id) },
+                            label = { Text(stringResource(labelRes), fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
+
             // Input domain
             item { SectionLabel(stringResource(R.string.adblock_block_domains)) }
             item {

@@ -2,6 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
+## \[1.1.14] - 2026-12-09
+
+### ✨ New Features
+
+- **Adblock Filtering Profiles**: Pick a remote policy profile on the Adblock Filters screen — Balanced, Aggressive, Minimal, Anti-Judol, or Streaming. The choice is persisted, restored on startup before sync, and drives which filter strategy the engine applies.
+
+- **Long-Press Menu for Images & Links**: Brave-style native popup on long-press (open in new tab, copy link, download, share) detected via hit-test results. `<video>` is deliberately excluded so hold-to-speedup keeps working, and text selection is untouched for other content.
+
+- **History Date Filters**: Filter chips for All / Today / 7 days / 30 days on the History screen.
+
+- **In-Page (Blob) Downloads**: Files generated inside the page itself — converter/PDF tools that build a `blob:` (or `data:`) URL and trigger `a[download]` or `window.open` — now actually download: contents are read in-page and written to disk, including blob popups opened via `window.open`.
+
+### 🎨 Improvements
+
+- **Tab Count Alignment**: The tab-count number in the tab switcher header and the bottom-bar tab chip are now optically centered (font padding trimmed, legacy -2.5dp / -2px nudges removed), so they sit dead-center in their boxes across fonts.
+
+- **Download Filenames**: Extensions are now resolved from `Content-Disposition` before MIME type, and header probing falls back to a ranged GET when HEAD is rejected — far fewer downloads landing as `.bin`.
+
+- **Fullscreen Lock Button**: The orientation-lock overlay button now stays visible for 3.5 seconds (was 2) after entering fullscreen or being tapped, reappears whenever the device rotation changes during fullscreen, and hides immediately on double-tap — single tap brings it back.
+
+### 🐛 Bug Fixes
+
+- **Pages Rendering Without CSS**: Stylesheet requests now bypass adblock blocking, with a one-time retry 2.5s after page finish, so sites that previously loaded unstyled recover their styling.
+
+- **History Junk Entries**: `data:`, `about:`, `blob:`, `javascript:`, `chrome-error:` and `yue://` URLs are never recorded; entries without a recognizable title are dropped, missing titles are backfilled from the loaded page, titles are no longer cut off, and history is capped at 3000 entries.
+
+- **Unresponsive Download Buttons**: The click-capture ad filter no longer swallows clicks on download links (`download` attribute, file extension in the path, or a filename in query parameters), and script-popup navigation blocking now recognizes download URLs that carry the filename in query parameters (`?file=app.apk`) instead of killing the download.
+
+- **Downloads Stuck Forever**: Stale `DOWNLOADING`/`PENDING` entries left behind by a killed app are reset to paused on startup and resume on re-click instead of being silently ignored; fresh downloads truncate stale partial files instead of resuming on top of unrelated leftovers.
+
+- **Corrupt / Truncated Downloads**: Chunk downloads now require a real `206 Partial Content` when a range offset is requested, writes are capped at chunk boundaries, and any short read (server dropping early, ignoring `Range`) fails the download instead of marking a half-written file — e.g. a broken APK — as completed.
+
+- **Fullscreen Orientation Lock Carrying Over**: Locking rotation during a landscape video used to force every later fullscreen session into landscape, so portrait videos rotated sideways or refused to enter fullscreen properly. A remembered lock now applies to the orientation the device is actually in when fullscreen starts — the same behavior as the in-fullscreen lock button.
+
+### 🔧 Internal
+
+- **AdBlockManager Split**: The monolithic `AdBlockManager` (deleted) is replaced by `AdBlockEngine` plus dedicated blocking/cosmetic/redirect services, with remotely-synced rule files (`RuleFiles`) preferred over bundled assets and the strategy API moved to `https://yue.v-va.cc`.
+
+- History date-filter, adblock-profile, and long-press menu strings added in English and Indonesian.
+
+- versionCode 21 / versionName 1.1.14.
+
 ## \[1.1.13] - 2026-11-08
 
 ### ✨ New Features

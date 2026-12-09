@@ -639,6 +639,14 @@ class SystemWebViewClient(
             )
 
             if (!newUrl.startsWith("http://") && !newUrl.startsWith("https://") && !newUrl.startsWith("about:") && !newUrl.startsWith("yue://")) {
+                // blob:/data: bukan skema aplikasi — jangan coba parse sebagai Intent
+                // (selalu "No activity for intent" lalu tab jadi kosong). Biarkan WebView
+                // memprosesnya: untuk blob: DownloadListener akan terpicu dan
+                // BlobDownloadHelper yang menangani unduhannya.
+                if (newUrl.startsWith("blob:") || newUrl.startsWith("data:")) {
+                    android.util.Log.d("SystemWebViewClient", "Let WebView handle in-page scheme: $newUrl")
+                    return false
+                }
                 if (settings.isBlockExternalAppRedirectsEnabled) {
                     android.util.Log.d("SystemWebViewClient", "Blocked app redirect to custom scheme: $newUrl")
                     return true
@@ -849,6 +857,11 @@ class SystemWebViewClient(
             )
         }
         val response = WebResourceResponse(mimeType, "UTF-8", ByteArrayInputStream("".toByteArray()))
+        // Diagnosa: stylesheet di-block → halaman tampil tanpa styling walau
+        // HTML termuat. Tag ini yang dicari waktu debug "CSS hilang".
+        if (mimeType == "text/css") {
+            android.util.Log.w("YueAdBlock", "STYLESHEET BLOCKED (empty 403): $urlStr")
+        }
         // INTENTIONAL: no Access-Control-Allow-* headers here.
         // Previously we returned Access-Control-Allow-Origin=* to make the response
         // "look valid", but for credential-mode XHRs (withCredentials=true — common
@@ -1043,9 +1056,18 @@ class SystemWebViewClient(
             // Iklan video tetap ditangani lewat script/iframe + path keyword, bukan host.
             val isStaticAsset = isLayoutAsset || isMediaAsset
 
+            // Request stylesheet (header Accept: text/css). Endpoint CSS banyak
+            // yang TANPA ekstensi ".css" (mis. /resource/CssResource/get/?...),
+            // sehingga lolos dari bypass static-asset di atas dan dianggap bukan
+            // aset layout → kena host-block/keyword-block → HTML termuat tapi
+            // halaman tampil tanpa styling.
+            val reqAcceptHeader = request.requestHeaders?.get("Accept")
+                ?: request.requestHeaders?.get("accept") ?: ""
+            val isStylesheetRequest = reqAcceptHeader.contains("text/css", ignoreCase = true)
+
             // === BLOCK: Youtube ad sub-resources ===
             // (explicit path-based check — works for both static and non-static)
-            if (lowercaseHost.contains("youtube.com") && (
+            if (!isStylesheetRequest && lowercaseHost.contains("youtube.com") && (
                     urlStr.contains("/pagead/") ||
                     urlStr.contains("/ptracking") ||
                     urlStr.contains("ad_break") ||
@@ -1070,7 +1092,10 @@ class SystemWebViewClient(
             }
 
             // === BLOCK: VAST / VPAID / Outstream Video Ads ===
-            if (urlStr.contains("vast.xml", ignoreCase = true) ||
+            // Stylesheet (Accept: text/css) dikecualikan — query string CSS sering
+            // kebetulan mengandung keyword di bawah (ad_tag, pixelid=, dst).
+            if (!isStylesheetRequest && (
+                urlStr.contains("vast.xml", ignoreCase = true) ||
                 urlStr.contains("/vast/", ignoreCase = true) ||
                 urlStr.contains("/vpaid/", ignoreCase = true) ||
                 urlStr.contains("vpaid.js", ignoreCase = true) ||
@@ -1122,7 +1147,7 @@ class SystemWebViewClient(
                     (urlStr.contains("abtest=", ignoreCase = true) ||
                         urlStr.contains("vast", ignoreCase = true) ||
                         urlStr.contains("adblocked", ignoreCase = true)))
-            ) {
+            )) {
                 logBlock("vast-keyword", urlStr)
                 return createEmptyBlockedResponse(urlStr, request)
             }
@@ -1145,17 +1170,22 @@ class SystemWebViewClient(
             // isHostBlocked saat ini TIDAK bergantung ke flag adblock aktif/tidak
             // (selalu cek ke adBlockHosts yang di-populate secara SYNC di init).
             // Jadi tidak ada race condition. Judol host = explicit block dari user.
-            if (isHostLevelBlockable && AdBlockEngine.isJudolHost(context, host)) {
+            //
+            // Stylesheet dikecualikan: daftar host (easylist/judol/custom/remote)
+            // rawan false-positive terhadap CDN pihak pertama yang menyajikan CSS
+            // tanpa ekstensi — memblokirnya bikin halaman polos.
+            val isListBlockable = isHostLevelBlockable && !isStylesheetRequest
+            if (isListBlockable && AdBlockEngine.isJudolHost(context, host)) {
                 logBlock("judol-or-blocked-host", urlStr)
                 return createEmptyBlockedResponse(urlStr, request)
             }
 
-            if (isHostLevelBlockable && AdBlockEngine.isHostBlocked(context, host, settings)) {
+            if (isListBlockable && AdBlockEngine.isHostBlocked(context, host, settings)) {
                 logBlock("host-blocklisted(${lowercaseHost})", urlStr)
                 return createEmptyBlockedResponse(urlStr, request)
             }
 
-            if (!request.isForMainFrame && AdBlockEngine.isUrlPathBlocked(urlStr)) {
+            if (!request.isForMainFrame && !isStylesheetRequest && AdBlockEngine.isUrlPathBlocked(urlStr)) {
                 return createEmptyBlockedResponse(urlStr, request)
             }
 
@@ -1212,10 +1242,20 @@ class SystemWebViewClient(
             // akan memanggil kita tapi isShowingErrorPage masih TRUE dari load sebelumnya.
             // Kalau load baru ini juga gagal, guard isShowingErrorPage akan RETURN
             // dan blank page permanen (nggak ada error page, nggak ada retry lagi).
-            session.hasReceivedErrorForCurrentLoad = false
-            session.isShowingErrorPage = false
-            session.lastAutoRetryUrl = ""
-            session.lastHttpErrorUrl = ""
+            //
+            // Pengecualian: onPageStarted yang berasal dari halaman error ITU SENDIRI
+            // (loadDataWithBaseURL). Flag harus tetap TRUE di situ supaya judul halaman
+            // error tidak dianggap judul situs yang gagal dimuat (dan guard cycle di
+            // onReceivedError tetap bekerja). Reset normal tetap jalan untuk navigasi
+            // berikutnya.
+            val isErrorPageStart = session.errorPageLoadPending
+            session.errorPageLoadPending = false
+            if (!isErrorPageStart) {
+                session.hasReceivedErrorForCurrentLoad = false
+                session.isShowingErrorPage = false
+                session.lastAutoRetryUrl = ""
+                session.lastHttpErrorUrl = ""
+            }
             // A real navigation started (challenge passed or user moved on) — challenge
             // handling is done either way. NOTE: keep the flag when the challenge page
             // reloads its own URL (Cloudflare re-check) — that path goes through here too.
@@ -1494,6 +1534,26 @@ class SystemWebViewClient(
                             android.util.Log.e("SystemWebViewClient", "Autofill prompt error", e)
                         }
                     }
+
+                    // Retry stylesheet yang gagal dimuat. WebView tidak me-retry
+                    // sub-resource: CSS putus sekali → halaman tampil tanpa styling
+                    // padahal HTML termuat. Tunggu 2,5 dtk supaya load normal yang
+                    // masih berjalan tidak ikut ke-restart.
+                    if (newUrl.startsWith("http") && !session.isDestroyed) {
+                        view?.postDelayed({
+                            try {
+                                if (session.isDestroyed) return@postDelayed
+                                view?.evaluateJavascript(WebViewScripts.stylesheetRetryScript) { result ->
+                                    val n = result?.trim('"') ?: "0"
+                                    if (n != "0" && n != "skip" && n != "err") {
+                                        android.util.Log.w("YueAdBlock", "stylesheet retry: $n link(s) re-fetched on $newUrl")
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                android.util.Log.e("SystemWebViewClient", "stylesheet retry error", e)
+                            }
+                        }, 2500L)
+                    }
                 } catch (e: Exception) {
                     android.util.Log.e("SystemWebViewClient", "Error in onPageFinished post block", e)
                 }
@@ -1502,7 +1562,13 @@ class SystemWebViewClient(
             if (!isPrivate && normalizedUrl != "yue://newtab" && normalizedUrl.isNotBlank()) {
                 val currentSettings = settingsRepository.settingsFlow.value
                 if (!AdBlockEngine.isUrlRedirectingToBlocked(context, normalizedUrl, currentSettings)) {
-                    val pageTitle = view?.title ?: normalizedUrl
+                    // Dokumen halaman error dimuat via loadDataWithBaseURL — judulnya
+                    // ("Webpage not available" / "Yue Browser — ...") bukan judul situs.
+                    // Kirim judul kosong supaya repository mempertahankan judul lama, dan
+                    // kalau belum pernah ada, jatuh ke URL.
+                    val isErrorDocument = session.isShowingErrorPage ||
+                        view?.originalUrl?.startsWith("data:") == true
+                    val pageTitle = if (isErrorDocument) "" else (view?.title ?: "")
                     com.yue.browser.data.repository.HistoryRepositoryImpl.instance.addHistory(normalizedUrl, pageTitle)
                 }
             }
@@ -1542,7 +1608,18 @@ class SystemWebViewClient(
         try {
             super.onReceivedError(view, request, error)
             val isMainFrame = request?.isForMainFrame ?: true
-            if (!isMainFrame) return
+            if (!isMainFrame) {
+                // Sub-resource gagal (CSS/JS/gambar). WebView TIDAK me-retry
+                // sub-resource — kalau request CSS putus sekali, halaman tetap
+                // termuat tapi tanpa styling. Catat untuk diagnosa; aborted
+                // (-3/-10) saat pindah halaman di-skip biar log gak berisik.
+                val subCode = error?.errorCode ?: 0
+                val subUrl = request?.url?.toString() ?: ""
+                if (subUrl.isNotEmpty() && subCode != -3 && subCode != -10) {
+                    android.util.Log.w("SystemWebViewClient", "subresource failed code=$subCode url=$subUrl")
+                }
+                return
+            }
 
             val errorCode = error?.errorCode ?: 0
             val desc = error?.description?.toString() ?: ""
@@ -1682,6 +1759,9 @@ class SystemWebViewClient(
             // Suppress autoSave while loading error page to prevent saving
             // a corrupted WebView history to the JSON state.
             session.suppressAutoSave = true
+            // Tandai bahwa onPageStarted berikutnya berasal dari halaman error ini,
+            // supaya flag isShowingErrorPage tidak ikut di-reset.
+            session.errorPageLoadPending = true
             try {
                 view?.loadDataWithBaseURL(failingUrl, errorHtml, "text/html", "UTF-8", failingUrl)
             } catch (_: Exception) {

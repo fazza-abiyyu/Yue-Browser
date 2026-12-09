@@ -104,6 +104,46 @@ object AdBlockEngine {
     // Profiling
     private var lastProfile: String = "balanced"
 
+    // Hardcoded fallback ad domains — re-added after every hostBlocker.clearHosts()
+    // so remote-rule reloads don't wipe the base layers (assets + GitHub loader).
+    private val fallbackAdHosts = listOf(
+        "adsco.re", "adsco.re:2087",
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "google-analytics.com", "googletagmanager.com", "adsensecustomsearchads.com",
+        "pagead2.googlesyndication.com", "pagead.googlesyndication.com",
+        "adservice.google.com", "adservice.google.co.id",
+        "amazon-adsystem.com", "ad.doubleclick.net", "pubads.g.doubleclick.net",
+        "securepubads.g.doubleclick.net", "s0.2mdn.net", "ib.adnxs.com",
+        "criteo.com", "criteo.net", "partner.criteo.com",
+        "popads.net", "popcash.net", "propellerads.com", "mgid.com",
+        "onclickads.net", "exoclick.com", "adsterra.com", "adsterra.net",
+        "adsterra.org", "popmyads.com", "osarcotypes.com", "kykay.com",
+        "sopidandro.com", "popcash.net", "propellerads.com", "popunder.net",
+        "juicyads.com",
+        "masonerthor.com", "ibo88.com", "ibo88.fun", "ibo88.net", "ibo88.org",
+        "adsystem.com", "connect.facebook.net", "admob.com", "app-measurement.com",
+        "googletagservices.com", "googlesynergy.com", "smartadserver.com",
+        "openx.net", "rubiconproject.com", "adnxs.com", "advertising.com",
+        "taboola.com", "outbrain.com", "content.ad", "zedo.com",
+        "scorecardresearch.com", "quantserve.com", "chartbeat.com",
+        "hotjar.com", "mouseflow.com", "luckyorange.com",
+        "statcounter.com", "histats.com",
+        "teads.tv", "teads.com", "aniview.com", "connatix.com",
+        "primis.tech", "primis.tv", "vidoomy.com",
+        "spotxchange.com", "tremorvideo.com", "brid.tv",
+        "revcontent.com", "adblade.com", "innity.com",
+        "gumgum.com", "undertone.com", "sovrn.com", "lijit.com",
+        "infolinks.com", "buysellads.com", "media.net",
+        "adcolony.com", "applovin.com", "ironsrc.com", "vungle.com",
+        "chartboost.com", "adform.net",
+        // Adsterra video-ad / social-bar delivery domains (rotate; suffix-matched)
+        // incl. video "Skip Ad" overlays on Indonesian novel/reading sites
+        "al5sm.com", "nudnicklasts.com", "tergantbegnaw.com",
+        "fretumlimpsey.com", "papyraldanai.com",
+        "highperformancecpm.com", "adsterranetwork.com",
+        "jovirecutoff.com", "vigorewisely.com", "trapcavein.com",
+    )
+
     // Sync cooldown — only sync when app opens and last sync was >6h ago
     private val syncCooldownMs = 6 * 60 * 60 * 1000L // 6 hours
     private val prefs by lazy {
@@ -168,6 +208,9 @@ object AdBlockEngine {
             // LAZY REMOTE: download filter list dari GitHub, async, tidak block startup.
             // Cache 24h — kalau masih fresh, tinggal load dari disk (0 network).
             remoteLoader.loadIfNeeded()
+
+            // Restore saved profile choice before any sync
+            browserSettings?.adblockProfile?.takeIf { it.isNotBlank() }?.let { lastProfile = it }
 
             if (shouldSyncOnOpen()) {
                 Log.d(TAG, "Last sync >6h ago, triggering sync on app open")
@@ -506,43 +549,7 @@ object AdBlockEngine {
             hostBlocker.addBlockedHosts(abpindoDomains)
 
             // Add hardcoded fallback domains
-            hostBlocker.addBlockedHosts(listOf(
-                "adsco.re", "adsco.re:2087",
-                "doubleclick.net", "googlesyndication.com", "googleadservices.com",
-                "google-analytics.com", "googletagmanager.com", "adsensecustomsearchads.com",
-                "pagead2.googlesyndication.com", "pagead.googlesyndication.com",
-                "adservice.google.com", "adservice.google.co.id",
-                "amazon-adsystem.com", "ad.doubleclick.net", "pubads.g.doubleclick.net",
-                "securepubads.g.doubleclick.net", "s0.2mdn.net", "ib.adnxs.com",
-                "criteo.com", "criteo.net", "partner.criteo.com",
-                "popads.net", "popcash.net", "propellerads.com", "mgid.com",
-                "onclickads.net", "exoclick.com", "adsterra.com", "adsterra.net",
-                "adsterra.org", "popmyads.com", "osarcotypes.com", "kykay.com",
-                "sopidandro.com", "popcash.net", "propellerads.com", "popunder.net",
-                "juicyads.com",
-                "masonerthor.com", "ibo88.com", "ibo88.fun", "ibo88.net", "ibo88.org",
-                "adsystem.com", "connect.facebook.net", "admob.com", "app-measurement.com",
-                "googletagservices.com", "googlesynergy.com", "smartadserver.com",
-                "openx.net", "rubiconproject.com", "adnxs.com", "advertising.com",
-                "taboola.com", "outbrain.com", "content.ad", "zedo.com",
-                "scorecardresearch.com", "quantserve.com", "chartbeat.com",
-                "hotjar.com", "mouseflow.com", "luckyorange.com",
-                "statcounter.com", "histats.com",
-                "teads.tv", "teads.com", "aniview.com", "connatix.com",
-                "primis.tech", "primis.tv", "vidoomy.com",
-                "spotxchange.com", "tremorvideo.com", "brid.tv",
-                "revcontent.com", "adblade.com", "innity.com",
-                "gumgum.com", "undertone.com", "sovrn.com", "lijit.com",
-                "infolinks.com", "buysellads.com", "media.net",
-                "adcolony.com", "applovin.com", "ironsrc.com", "vungle.com",
-                "chartboost.com", "adform.net",
-                // Adsterra video-ad / social-bar delivery domains (rotate; suffix-matched)
-                // incl. video "Skip Ad" overlays on Indonesian novel/reading sites
-                "al5sm.com", "nudnicklasts.com", "tergantbegnaw.com",
-                "fretumlimpsey.com", "papyraldanai.com",
-                "highperformancecpm.com", "adsterranetwork.com",
-                "jovirecutoff.com", "vigorewisely.com", "trapcavein.com",
-            ))
+            hostBlocker.addBlockedHosts(fallbackAdHosts)
 
             // Whitelist — Google Funding Choices & consent-related domains
             // Must allow so consent modal iframes can load (Spotify, publishers, etc.)
@@ -702,6 +709,12 @@ object AdBlockEngine {
         try {
             hostBlocker.clearHosts()
 
+            // clearHosts() wipes ALL layers — rebuild the base layers first:
+            // bundled ad_domains + hardcoded fallbacks + GitHub remote loader cache.
+            hostBlocker.addBlockedHosts(readAssetLines(context, "filters/ad_domains.txt"))
+            hostBlocker.addBlockedHosts(fallbackAdHosts)
+            remoteLoader.addCachedHosts()
+
             val adDomainsFile = File(rulesDir, "ad_domains.txt")
             if (adDomainsFile.exists()) {
                 val domains = adDomainsFile.readLines()
@@ -742,6 +755,16 @@ object AdBlockEngine {
                         .filter { it.isNotEmpty() && !it.startsWith("#") }
                 )
             }
+
+            // Reload judol keywords — prefer synced rulesDir copies, fallback assets
+            keywordDetector.clear()
+            keywordDetector.addStrictKeywords(
+                com.yue.browser.data.adblock.RuleFiles.lines(context, "gambling_strict.txt", "filters/gambling_strict.txt")
+            )
+            keywordDetector.addModerateKeywords(
+                com.yue.browser.data.adblock.RuleFiles.lines(context, "gambling_moderate.txt", "filters/gambling_moderate.txt")
+            )
+            blockingService.reloadJudolKeywords()
 
             Log.d(TAG, "Loaded local rules: hosts=${hostBlocker.size()}")
         } catch (e: Exception) {

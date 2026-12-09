@@ -88,10 +88,9 @@ class FilterSyncEngine(
             "abpindo.txt" to rules.abpindo,
             "easylist.txt" to rules.easylist,
             "cosmetic_selectors.txt" to rules.cosmeticSelectors,
-            "dangerous_elements.txt" to rules.dangerousElements,
             "gambling_moderate.txt" to rules.gamblingModerate,
             "gambling_strict.txt" to rules.gamblingStrict,
-            "exceptions.txt" to null,
+            "cookie_banner_selectors.txt" to rules.cookieBannerSelectors,
             "whitelist.txt" to null,
         )
 

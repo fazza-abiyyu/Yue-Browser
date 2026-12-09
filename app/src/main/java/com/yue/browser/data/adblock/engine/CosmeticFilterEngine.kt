@@ -18,25 +18,35 @@ class CosmeticFilterEngine {
     private val wildcardDomainSelectors = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val cookieBannerRemover = CookieBannerRemover()
 
+    // Naik setiap aturan berubah. Dipakai cache CSS per-host supaya aturan baru
+    // (mis. remote filter selesai dimuat) tidak tertahan CSS basi.
+    @Volatile
+    var version: Long = 0L
+        private set
+
     fun addGenericSelector(selector: String) {
         if (isDangerousSelector(selector)) return
-        genericSelectors.add(selector)
+        if (genericSelectors.add(selector)) version++
     }
 
     fun addGenericSelectors(selectors: Collection<String>) {
+        val before = genericSelectors.size
         selectors.filterNotTo(genericSelectors) { isDangerousSelector(it) }
+        if (genericSelectors.size != before) version++
     }
 
     fun addDomainSelector(domain: String, selector: String) {
         if (isDangerousSelector(selector)) return
         val cleanDomain = domain.lowercase(Locale.US)
         domainSelectors.getOrPut(cleanDomain) { CopyOnWriteArrayList() }.add(selector)
+        version++
     }
 
     fun addWildcardDomainSelector(pattern: String, selector: String) {
         if (isDangerousSelector(selector)) return
         val cleanPattern = pattern.lowercase(Locale.US)
         wildcardDomainSelectors.getOrPut(cleanPattern) { CopyOnWriteArrayList() }.add(selector)
+        version++
     }
 
     fun clear() {
@@ -44,6 +54,7 @@ class CosmeticFilterEngine {
         domainSelectors.clear()
         wildcardDomainSelectors.clear()
         cookieBannerRemover.clear()
+        version++
     }
 
     fun getCosmeticRules(

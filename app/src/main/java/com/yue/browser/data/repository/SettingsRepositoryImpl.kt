@@ -89,6 +89,7 @@ class SettingsRepositoryImpl : SettingsRepository {
         val defaultConnectionCount = prefs.getInt("defaultConnectionCount", defaultSettings.defaultConnectionCount)
         val firstRunCompleted = prefs.getBoolean("firstRunCompleted", defaultSettings.firstRunCompleted)
         val isAdBlock = true // FORCED ON for testing
+        val adblockProfile = prefs.getString("adblockProfile", defaultSettings.adblockProfile) ?: defaultSettings.adblockProfile
         val enabledAddons = prefs.getStringSet("enabledAddons", defaultSettings.enabledAddons) ?: defaultSettings.enabledAddons
         
         val isHttpsOnlyMode = prefs.getBoolean("isHttpsOnlyModeEnabled", defaultSettings.isHttpsOnlyModeEnabled)
@@ -202,6 +203,7 @@ class SettingsRepositoryImpl : SettingsRepository {
             isJavaScriptEnabled = isJs,
             searchEngineUrl = searchUrl,
             isAdBlockEnabled = isAdBlock,
+            adblockProfile = adblockProfile,
             enabledAddons = enabledAddons,
             isUserScriptEnabled = isUserScript,
             customAdBlockFilters = customFilters,
@@ -290,6 +292,7 @@ class SettingsRepositoryImpl : SettingsRepository {
             putBoolean("isUserScriptEnabled", current.isUserScriptEnabled)
             putString("searchEngineUrl", current.searchEngineUrl)
             putBoolean("isAdBlockEnabled", current.isAdBlockEnabled)
+            putString("adblockProfile", current.adblockProfile)
             putStringSet("enabledAddons", current.enabledAddons)
             putString("customAdBlockFilters", filtersArray.toString())
             putString("speedDials", speedDialsArray.toString())
@@ -367,6 +370,11 @@ class SettingsRepositoryImpl : SettingsRepository {
 
     override fun setAdBlockEnabled(enabled: Boolean) {
         _settings.value = _settings.value.copy(isAdBlockEnabled = enabled)
+        saveSettings()
+    }
+
+    override fun setAdblockProfile(profile: String) {
+        _settings.value = _settings.value.copy(adblockProfile = profile)
         saveSettings()
     }
 

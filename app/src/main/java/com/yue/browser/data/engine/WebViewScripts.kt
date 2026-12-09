@@ -357,6 +357,27 @@ object WebViewScripts {
                     }, 30000);
                 }
 
+                // Helper: tautan unduhan (download attr / nama file di href / nama file
+                // di query). KLIK INI TIDAK BOLEH DITELAN oleh filter klik di bawah —
+                // kalau ditelan, tombol unduh jadi "tidak bereaksi sama sekali".
+                var DL_EXT_RE = /\.(apk|aab|xapk|apks|zip|rar|7z|tar|gz|bz2|pdf|docx?|xlsx?|pptx?|csv|txt|exe|msi|deb|rpm|dmg|iso|img|epub|mobi|azw3|mp3|mp4|m4a|m4v|mov|avi|mkv|flv|wmv|webm|jpg|jpeg|png|gif|bmp|webp|svg|json|xml|woff2?|ttf|otf)(\?|#|$)/i;
+                function isDownloadLink(anchor) {
+                    if (!anchor) return false;
+                    try {
+                        if (anchor.hasAttribute && anchor.hasAttribute('download')) return true;
+                        var href = anchor.getAttribute ? anchor.getAttribute('href') : null;
+                        if (!href) return false;
+                        var u = new URL(href, window.location.href);
+                        if (DL_EXT_RE.test(u.pathname)) return true;
+                        // nama file yang dibawa parameter query: ?file=app.apk, ?filename=x.zip
+                        var found = false;
+                        u.searchParams.forEach(function(v) {
+                            if (!found && typeof v === 'string' && DL_EXT_RE.test(v)) found = true;
+                        });
+                        return found;
+                    } catch(e) { return false; }
+                }
+
                 // Also intercept <a target="_blank"> links that go to ad domains
                 document.addEventListener('click', function(e) {
                     var target = e.target;
@@ -368,7 +389,7 @@ object WebViewScripts {
                                 var tgtUrl = new URL(href, window.location.href);
                                 var tgtHost = tgtUrl.hostname;
                                 if (tgtHost && tgtHost !== currentHost && !tgtHost.endsWith('.' + currentHost)) {
-                                    if (isAdDomain(tgtHost) || isAdUrl(href)) {
+                                    if ((isAdDomain(tgtHost) || isAdUrl(href)) && !isDownloadLink(anchor)) {
                                         e.preventDefault();
                                         e.stopPropagation();
                                         return;
@@ -470,8 +491,9 @@ object WebViewScripts {
                                             }
                                         }
                                     } catch(pErr) {}
-                                    // Don't block consent/agreement links
-                                    if (coversLargeArea && isOverlayPositioned && !isConsentPopup(anchor)) {
+                                    // Don't block consent/agreement links, and NEVER block
+                                    // download links (tombol unduh yang tertelan = tidak reaktif)
+                                    if (coversLargeArea && isOverlayPositioned && !isConsentPopup(anchor) && !isDownloadLink(anchor)) {
                                         e.preventDefault();
                                         e.stopPropagation();
                                         e.stopImmediatePropagation();
@@ -936,18 +958,52 @@ object WebViewScripts {
                     window.__yue_native_win_add__ = boundWinAdd;
                     window.__yue_native_win_remove__ = boundWinRemove;
 
+                    var isPickerListener = function(listener) {
+                        if (!listener) return false;
+                        if (listener.__yue_picker_handler__) return true;
+                        if (listener.handleEvent && listener.handleEvent.__yue_picker_handler__) return true;
+                        if (window.__yue_picker_handlers__ && window.__yue_picker_handlers__.indexOf(listener) !== -1) return true;
+                        return false;
+                    };
+
                     var hookedAdd = function(type, listener, options) {
                         var useCapture = false;
+                        var isOnce = false;
                         if (typeof options === 'boolean') useCapture = options;
-                        else if (options && typeof options === 'object') useCapture = !!options.capture;
-
-                        var isPickerReg = false;
-                        if (listener) {
-                            if (listener.__yue_picker_handler__) isPickerReg = true;
-                            else if (listener.handleEvent && listener.handleEvent.__yue_picker_handler__) isPickerReg = true;
-                            else if (window.__yue_picker_handlers__ && window.__yue_picker_handlers__.indexOf(listener) !== -1) isPickerReg = true;
+                        else if (options && typeof options === 'object') {
+                            useCapture = !!options.capture;
+                            isOnce = !!options.once;
                         }
+
+                        if (!this.__yue_listeners__) this.__yue_listeners__ = [];
+                        var list = this.__yue_listeners__;
+
+                        // Buang entri yang sudah mati (listener once sudah jalan, atau
+                        // listener dihapus via AbortSignal). Tanpa ini entri basi membuat
+                        // removeEventListener berikutnya menghapus wrapper yang SALAH →
+                        // listener ganda menumpuk dan halaman makin berat.
+                        if (list.length > 32) {
+                            var alive = [];
+                            for (var pi = 0; pi < list.length; pi++) {
+                                if (list[pi].active) alive.push(list[pi]);
+                            }
+                            if (alive.length !== list.length) {
+                                list.length = 0;
+                                for (var ki = 0; ki < alive.length; ki++) list.push(alive[ki]);
+                            }
+                        }
+
+                        var entry = {
+                            type: type,
+                            listener: listener,
+                            useCapture: useCapture,
+                            active: true,
+                            wrapped: null
+                        };
+
                         var wrappedListener = function(event) {
+                            if (entry.active === false) return;
+                            if (isOnce) entry.active = false;
                             if (window.__yuePickerActive__) {
                                 // Only block non-picker events when picker overlay is actually visible
                                 // Check if picker overlay is in the DOM and visible
@@ -961,23 +1017,7 @@ object WebViewScripts {
                                     // Picker flag is set but overlay not visible - this is a stale state.
                                     // Don't block events, just pass through normally.
                                     window.__yuePickerActive__ = false;
-                                } else {
-                                    var isPicker = false;
-                                    if (listener) {
-                                        if (listener.__yue_picker_handler__) isPicker = true;
-                                        else if (listener.handleEvent && listener.handleEvent.__yue_picker_handler__) isPicker = true;
-                                        else if (window.__yue_picker_handlers__ && window.__yue_picker_handlers__.indexOf(listener) !== -1) isPicker = true;
-                                    }
-                                    if (isPicker) {
-                                        try {
-                                            if (typeof listener === 'function') {
-                                                return listener.apply(this, arguments);
-                                            } else if (listener.handleEvent) {
-                                                return listener.handleEvent.apply(listener, arguments);
-                                            }
-                                        } catch(e) {}
-                                        return;
-                                    }
+                                } else if (!isPickerListener(listener)) {
                                     if (type.indexOf('click') !== -1 || type.indexOf('touch') !== -1 || type.indexOf('mouse') !== -1 || type.indexOf('pointer') !== -1 || type === 'contextmenu') {
                                         return;
                                     }
@@ -994,13 +1034,8 @@ object WebViewScripts {
                             }
                         };
 
-                        if (!this.__yue_listeners__) this.__yue_listeners__ = [];
-                        this.__yue_listeners__.push({
-                            type: type,
-                            listener: listener,
-                            wrapped: wrappedListener,
-                            useCapture: useCapture
-                        });
+                        entry.wrapped = wrappedListener;
+                        list.push(entry);
 
                         // Use bound references for document/window to avoid .call() bug
                         if (this === document) {
@@ -1016,20 +1051,26 @@ object WebViewScripts {
                         if (typeof options === 'boolean') useCapture = options;
                         else if (options && typeof options === 'object') useCapture = !!options.capture;
 
+                        var wrappedToRemove = null;
                         if (this.__yue_listeners__) {
-                            var index = this.__yue_listeners__.findIndex(function(item) {
-                                return item.type === type && item.listener === listener && item.useCapture === useCapture;
-                            });
-                            if (index !== -1) {
-                                var wrapped = this.__yue_listeners__[index].wrapped;
-                                this.__yue_listeners__.splice(index, 1);
-                                if (this === document) {
-                                    return boundDocRemove(type, wrapped, options);
-                                } else if (this === window) {
-                                    return boundWinRemove(type, wrapped, options);
+                            var removeList = this.__yue_listeners__;
+                            for (var ri = 0; ri < removeList.length; ri++) {
+                                var item = removeList[ri];
+                                if (item.active && item.type === type && item.listener === listener && item.useCapture === useCapture) {
+                                    wrappedToRemove = item.wrapped;
+                                    item.active = false;
+                                    removeList.splice(ri, 1);
+                                    break;
                                 }
-                                return originalRemove.call(this, type, wrapped, options);
                             }
+                        }
+                        if (wrappedToRemove) {
+                            if (this === document) {
+                                return boundDocRemove(type, wrappedToRemove, options);
+                            } else if (this === window) {
+                                return boundWinRemove(type, wrappedToRemove, options);
+                            }
+                            return originalRemove.call(this, type, wrappedToRemove, options);
                         }
                         if (this === document) {
                             return boundDocRemove(type, listener, options);
@@ -1086,10 +1127,21 @@ object WebViewScripts {
                                 var originalAttachShadow = Element.prototype.attachShadow;
                                 if (originalAttachShadow) {
                                     Element.prototype.attachShadow = function(init) {
-                                        if (init && init.mode === 'closed') {
-                                            init.mode = 'open';
+                                        // Jangan mutasi objek init milik situs (bisa frozen /
+                                        // dipakai ulang) — salin dulu. Kalau gagal, pakai
+                                        // init asli apa adanya.
+                                        var realInit = init;
+                                        try {
+                                            if (init && init.mode === 'closed') {
+                                                realInit = Object.assign({}, init, { mode: 'open' });
+                                            }
+                                        } catch(e) { realInit = init; }
+                                        var shadowRoot;
+                                        try {
+                                            shadowRoot = originalAttachShadow.call(this, realInit);
+                                        } catch(e) {
+                                            return originalAttachShadow.call(this, init);
                                         }
-                                        var shadowRoot = originalAttachShadow.apply(this, arguments);
                                         try {
                                             injectStyle(shadowRoot);
                                         } catch(e) {}
@@ -2073,5 +2125,44 @@ object WebViewScripts {
             })();
         """.trimIndent()
     }
+
+    /**
+     * Retry stylesheet yang gagal dimuat setelah halaman selesai.
+     *
+     * WebView tidak pernah me-retry sub-resource: kalau request CSS putus sekali
+     * (jaringan flaky), <link rel=stylesheet> tetap ada di DOM tapi `sheet`-nya
+     * null → halaman termuat tanpa styling padahal HTML-nya ada. Script ini
+     * meng-clone link yang sheet-nya masih null — sekali saja, ditandai
+     * `data-yue-retried` supaya tidak loop.
+     */
+    val stylesheetRetryScript = """
+        (function() {
+            try {
+                if (!document.querySelectorAll) return 'skip';
+                // Hanya setelah dokumen selesai: link yang masih loading normal
+                // juga punya .sheet == null, dan menggantinya saat load berjalan
+                // memicu reflow ganda (halaman terasa berat).
+                if (document.readyState !== 'complete') return 'skip';
+                var links = document.querySelectorAll('link[rel~="stylesheet"][href]');
+                var retried = 0;
+                for (var i = 0; i < links.length; i++) {
+                    var l = links[i];
+                    if (l.sheet || l.getAttribute('data-yue-retried')) continue;
+                    // Jangan sentuh stylesheet yang dikelola React/Next (data-precedence).
+                    // Mengganti node milik React bisa membuat hydration error →
+                    // halaman berhenti render sampai reload manual.
+                    if (l.hasAttribute('data-precedence')) continue;
+                    var href = l.getAttribute('href') || '';
+                    if (href.indexOf('http') !== 0) continue;
+                    l.setAttribute('data-yue-retried', '1');
+                    var clone = l.cloneNode(false);
+                    if (l.parentNode) l.parentNode.replaceChild(clone, l);
+                    retried++;
+                    if (retried >= 3) break;
+                }
+                return String(retried);
+            } catch (e) { return 'err'; }
+        })()
+    """.trimIndent()
 }
 

@@ -134,9 +134,26 @@ object AdRemovalScripts {
                         // Second: scan large overlays with interactive children (heuristic).
                         // Only VISIBLE elements qualify — a site-hidden shell must never be
                         // tagged, the protection CSS would resurrect it as a tap-blocker.
-                        var all = document.querySelectorAll('*');
-                        for (var i = 0; i < all.length; i++) {
-                            var el = all[i];
+                        //
+                        // PERF: dulu querySelectorAll('*') + getBoundingClientRect +
+                        // getComputedStyle untuk SEMUA elemen. Di halaman Next.js/SSR
+                        // (ribuan node) ini memaksa layout sinkron berulang kali setiap
+                        // 600ms selama hydration → main thread beku, konten & lazy-load
+                        // tidak pernah tampil sampai reload manual. Sekarang hanya
+                        // kandidat overlay/modal yang diperiksa, dengan batas waktu.
+                        var overlayCandidates = document.querySelectorAll(
+                            '[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog,' +
+                            '[class*="modal"],[id*="modal"],[class*="overlay"],[id*="overlay"],' +
+                            '[class*="popup"],[id*="popup"],[class*="dialog"],[id*="dialog"],' +
+                            '[class*="consent"],[id*="consent"],[class*="cookie"],[id*="cookie"],' +
+                            '[class*="interstitial"],[id*="interstitial"],' +
+                            '[style*="position: fixed"],[style*="position:fixed"]'
+                        );
+                        var overlayBudget = (window.performance && window.performance.now) ? window.performance.now() : 0;
+                        var maxOverlays = Math.min(overlayCandidates.length, 400);
+                        for (var i = 0; i < maxOverlays; i++) {
+                            if (overlayBudget && (i & 31) === 0 && (window.performance.now() - overlayBudget) > 25) break;
+                            var el = overlayCandidates[i];
                             if (el.nodeType !== 1) continue;
                             if (el.hasAttribute && el.hasAttribute('data-yue-popup')) continue;
                             var tag = el.tagName ? el.tagName.toLowerCase() : '';
@@ -241,7 +258,7 @@ object AdRemovalScripts {
                             window.yueCssObserverTimer = setTimeout(function() {
                                 tagPopups();
                                 injectPopupProtection();
-                            }, 600);
+                            }, 1200);
                         } catch(e) {}
                     });
                     if (document.documentElement) {
@@ -258,8 +275,7 @@ object AdRemovalScripts {
                 window.addEventListener('load', function() {
                     tagPopups();
                     injectPopupProtection();
-                    setTimeout(function() { tagPopups(); injectPopupProtection(); }, 500);
-                    setTimeout(function() { tagPopups(); injectPopupProtection(); }, 2000);
+                    setTimeout(function() { tagPopups(); injectPopupProtection(); }, 1500);
                 });
             } catch(e) {}
         })();
@@ -336,6 +352,14 @@ object AdRemovalScripts {
                 }
 
                 function removeConsentRulesFromAllStyles() {
+                    // PERF BUDGET: fungsi ini menelusuri DOM + memanggil getComputedStyle.
+                    // Di halaman SSR besar, framework (React/Next) menyisipkan <style>
+                    // terus-menerus saat hydration sehingga observer bisa memicunya
+                    // puluhan kali berturut-turut → main thread beku dan konten
+                    // (termasuk lazy-load) tidak pernah muncul. Batasi total run.
+                    if ((window.__yueConsentRuns || 0) >= 4) return;
+                    window.__yueConsentRuns = (window.__yueConsentRuns || 0) + 1;
+
                     // ONLY clean the Yue-adblock injected style tag
                     // NEVER touch style tags belonging to the site itself — that deletes
                     // legitimate site CSS rules (e.g. if a site container has 'consent' in class)
@@ -427,50 +451,52 @@ object AdRemovalScripts {
                         }
                     } catch(e) {}
 
-                    // KEY: Also scan elements by CONSENT TEXT content — catches inline popups with generic classes
+                    // KEY: Also scan elements by CONSENT TEXT content — catches inline popups
+                    // with generic classes.
+                    //
+                    // PERF: dulu ini TreeWalker seluruh dokumen dan memanggil
+                    // textContent.toLowerCase() untuk TIAP elemen. textContent sebuah
+                    // container = seluruh teks subtree, jadi total kerjanya kuadratik
+                    // (ratusan MB string di halaman SSR besar) dan memblokir main thread
+                    // persis saat konten mau tampil. Sekarang: mulai dari elemen
+                    // interaktif (button/a) lalu naik maksimal 4 level.
                     try {
                         var textSignals = ['cookie', 'cookies', 'cookie policy', 'privacy policy',
                             'consent', 'preferences', 'manage preferences', 'data collection',
                             'third party', 'data partners',
                             'pusat preferensi', 'kelola preferensi', 'kebijakan cookie',
                             'kebijakan privasi', 'verifikasi manusia', 'persyaratan'];
-                        var skipTags = {'html':1,'body':1,'head':1,'script':1,'style':1,'title':1,'meta':1,'link':1};
-                        var root = document.documentElement || document.body;
-                        if (root) {
-                            var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-                                acceptNode: function(node) {
-                                    var t = node.tagName ? node.tagName.toLowerCase() : '';
-                                    if (skipTags[t]) return NodeFilter.FILTER_SKIP;
-                                    if (node.hasAttribute && node.hasAttribute('data-yue-popup')) return NodeFilter.FILTER_SKIP;
-                                    return NodeFilter.FILTER_ACCEPT;
-                                }
-                            });
-                            var candidates = [];
-                            var cn;
-                            while ((cn = walker.nextNode())) {
-                                var text = (cn.textContent || '').toLowerCase().trim();
-                                if (!text || text.length < 50) continue;
-                                var matches = 0;
-                                for (var k = 0; k < textSignals.length; k++) {
-                                    if (text.indexOf(textSignals[k]) !== -1) matches++;
-                                }
-                                // Require at least 2 text signal matches to avoid false positives
-                                if (matches >= 2) {
-                                    // Verify it has interactive elements
-                                    if (cn.querySelector && cn.querySelector('button, a, [role="button"]')) {
-                                        candidates.push(cn);
+                        var anchors = document.querySelectorAll('button, [role="button"], a');
+                        var limit = Math.min(anchors.length, 300);
+                        var seen = [];
+                        for (var ai = 0; ai < limit; ai++) {
+                            var up = anchors[ai];
+                            var lvl = 0;
+                            while (up && up !== document.body && lvl < 4) {
+                                if (up.getAttribute && up.getAttribute('data-yue-popup') === '1') break;
+                                var t = up.textContent || '';
+                                // Batasi panjang: container besar bukan consent popup.
+                                if (t.length >= 30 && t.length <= 4000) {
+                                    var lower = t.toLowerCase();
+                                    var matches = 0;
+                                    for (var k = 0; k < textSignals.length; k++) {
+                                        if (lower.indexOf(textSignals[k]) !== -1) matches++;
+                                    }
+                                    if (matches >= 2 && seen.indexOf(up) === -1) {
+                                        seen.push(up);
+                                        if (!isHiddenBySite(up)) {
+                                            up.style.removeProperty('display');
+                                            up.style.setProperty('visibility', 'visible', 'important');
+                                            up.style.setProperty('opacity', '1', 'important');
+                                            up.style.removeProperty('max-height');
+                                            up.style.removeProperty('overflow');
+                                            up.setAttribute('data-yue-popup', '1');
+                                        }
+                                        break;
                                     }
                                 }
-                            }
-                            for (var c = 0; c < candidates.length; c++) {
-                                var cel = candidates[c];
-                                if (isHiddenBySite(cel)) continue;
-                                cel.style.removeProperty('display');
-                                cel.style.setProperty('visibility', 'visible', 'important');
-                                cel.style.setProperty('opacity', '1', 'important');
-                                cel.style.removeProperty('max-height');
-                                cel.style.removeProperty('overflow');
-                                cel.setAttribute('data-yue-popup', '1');
+                                up = up.parentElement;
+                                lvl++;
                             }
                         }
                     } catch(e) {}
@@ -479,16 +505,16 @@ object AdRemovalScripts {
                 // Run immediately
                 removeConsentRulesFromAllStyles();
 
-                // Run again after DOM ready
+                // Run again setelah DOM siap — cukup sekali per fase.
+                // Dulu dijadwalkan 3x setelah load; itu memicu pemindaian penuh
+                // berulang saat hydration situs SSR masih berjalan.
                 if (document.readyState === 'loading') {
                     document.addEventListener('DOMContentLoaded', function() {
                         removeConsentRulesFromAllStyles();
                     });
                 }
                 document.addEventListener('load', function() {
-                    removeConsentRulesFromAllStyles();
-                    setTimeout(removeConsentRulesFromAllStyles, 1000);
-                    setTimeout(removeConsentRulesFromAllStyles, 3000);
+                    setTimeout(removeConsentRulesFromAllStyles, 1500);
                 });
 
                 // MutationObserver: re-clean when NEW site <style> elements are added.
@@ -612,8 +638,24 @@ object AdRemovalScripts {
                     return false;
                 }
 
+                // Ambil teks elemen dengan batas keras.
+                // textContent pada container = seluruh teks subtree; kalau dipanggil
+                // untuk semua elemen (dulu) total kerjanya kuadratik dan membekukan
+                // main thread di halaman besar. Helper ini membuat semua heuristik
+                // teks berbiaya O(panjang teks terbatas).
+                function safeText(el, max) {
+                    try {
+                        if (!el) return '';
+                        if (el.childElementCount > 30) return '';
+                        var t = el.textContent || '';
+                        if (!t) return '';
+                        if (t.length > max) t = t.substring(0, max);
+                        return t.toLowerCase();
+                    } catch(e) { return ''; }
+                }
+
                 function hasAdText(el) {
-                    var text = (el.textContent || el.innerText || '').toLowerCase().trim();
+                    var text = safeText(el, 500).trim();
                     if (!text || text.length < 5) return false;
                     var adTexts = ['advertisement', 'sponsored', 'ad choice',
                         'ad by', 'powered by', 'brought to you by', 'supported by',
@@ -642,7 +684,7 @@ object AdRemovalScripts {
                         if (cls.indexOf(consentSignals[i]) !== -1 || id.indexOf(consentSignals[i]) !== -1) return true;
                     }
                     // ALSO check text content — popup consent inline sering punya class generic
-                    var text = (el.textContent || '').toLowerCase().trim();
+                    var text = safeText(el, 2000).trim();
                     if (text && text.length >= 30) {
                         var textSignals = ['cookie', 'cookies', 'cookie policy', 'privacy policy',
                             'consent', 'preferences', 'manage preferences',
@@ -652,8 +694,8 @@ object AdRemovalScripts {
                         for (var j = 0; j < textSignals.length; j++) {
                             if (text.indexOf(textSignals[j]) !== -1) {
                                 // Only confirm if text is substantial enough — avoid matching random short words
-                                var htmlLen = (el.innerHTML || '').length;
-                                if (htmlLen > 200) return true;
+                                // (jangan pakai el.innerHTML.length: itu men-serialisasi seluruh subtree)
+                                if (el.childElementCount > 0 || text.length > 200) return true;
                             }
                         }
                     }
@@ -678,7 +720,7 @@ object AdRemovalScripts {
                     }
 
                     // Must have agreement/consent text content — scan FULL text
-                    var text = (el.textContent || '').toLowerCase().trim();
+                    var text = safeText(el, 2000).trim();
                     var hasAgreeText = false;
                     if (text && text.length >= 20) {
                         var legitimacySignals = ['cookie', 'cookies', 'cookie policy', 'cookie preferences',
@@ -733,7 +775,7 @@ object AdRemovalScripts {
                         'data collection', 'data partners', 'third party',
                         'pusat preferensi', 'kelola preferensi', 'kebijakan cookie', 'kebijakan privasi',
                         'verifikasi manusia', 'persyaratan', 'perjanjian'];
-                    var elText = (el.textContent || '').toLowerCase();
+                    var elText = safeText(el, 1200);
                     if (elText && elText.length >= 30) {
                         var consentMatches = 0;
                         for (var ct = 0; ct < consentTextSignals.length; ct++) {
@@ -776,11 +818,6 @@ object AdRemovalScripts {
 
                     var vw = window.innerWidth;
                     var vh = window.innerHeight;
-                    var style = window.getComputedStyle(el);
-                    var pos = style.position;
-                    var zIdx = parseInt(style.zIndex) || 0;
-                    var bgColor = style.backgroundColor;
-                    var opacity = parseFloat(style.opacity);
 
                     // Skip if element has interactive/clickable children — likely a legitimate overlay
                     if (el.querySelector) {
@@ -842,7 +879,7 @@ object AdRemovalScripts {
                             'data collection', 'data partners', 'third party',
                             'pusat preferensi', 'kelola preferensi', 'kebijakan cookie', 'kebijakan privasi',
                             'verifikasi manusia', 'persyaratan', 'perjanjian'];
-                        var elText = (el.textContent || '').toLowerCase();
+                        var elText = safeText(el, 1200);
                         if (elText && elText.length >= 30) {
                             var consentMatches = 0;
                             for (var ct = 0; ct < consentTextSignals.length; ct++) {
@@ -871,7 +908,7 @@ object AdRemovalScripts {
                             if (hasConsentSignals(parent)) return;
                             if (isLegitimatePopup(parent)) return;
                             // Also check parent text for consent signals
-                            var pText = (parent.textContent || '').toLowerCase();
+                            var pText = safeText(parent, 1200);
                             if (pText && pText.length >= 50) {
                                 var pConsentMatches = 0;
                                 for (var pt = 0; pt < consentTextSignals.length; pt++) {
@@ -899,7 +936,7 @@ object AdRemovalScripts {
                         for (var i = 0; i < all.length; i++) {
                             var el = all[i];
                             if (el.disabled) el.disabled = false;
-                            var text = (el.textContent || el.innerText || '').toLowerCase();
+                            var text = safeText(el, 200);
                             var isSkipBtn = text.indexOf('skip') !== -1 || text.indexOf('close') !== -1 || text.indexOf('dismiss') !== -1 || text.indexOf('continue') !== -1 || text.indexOf('lewati') !== -1 || text.indexOf('tutup') !== -1;
                             if (isSkipBtn) {
                                 // SAFETY: Never force display:block — turns inline <a> into block and breaks header/nav layout
@@ -1046,7 +1083,7 @@ object AdRemovalScripts {
                                         // Check if it has form/input elements — skip entirely
                                         if (el.querySelector('input, select, textarea')) continue;
                                         // If it has buttons but no ad-related content, skip
-                                        var text = (el.textContent || '').toLowerCase();
+                                        var text = safeText(el, 1000);
                                         if (text.indexOf('advertisement') === -1 && text.indexOf('sponsor') === -1 &&
                                             text.indexOf('iklan') === -1 && text.indexOf('promosi') === -1) continue;
                                     }
@@ -1062,6 +1099,30 @@ object AdRemovalScripts {
                     } catch(e) {}
                 }
 
+                // Selector kandidat iklan — dibangun sekali lalu dipakai semua scan.
+                // querySelectorAll dieksekusi oleh engine (C++), jadi halaman SSR besar
+                // tidak lagi dipindai elemen-per-elemen dari JS.
+                function getAdCandidateSelector() {
+                    if (window.__yueAdCandidateSelector) return window.__yueAdCandidateSelector;
+                    var parts = [];
+                    for (var i = 0; i < classFragments.length; i++) {
+                        var f = String(classFragments[i]).replace(/["\\]/g, '');
+                        if (f) {
+                            parts.push('[class*="' + f + '"]');
+                            parts.push('[id*="' + f + '"]');
+                        }
+                    }
+                    for (var j = 0; j < attrFragments.length; j++) {
+                        var a = String(attrFragments[j]).replace(/["\\]/g, '');
+                        if (a) parts.push('[' + a + ']');
+                    }
+                    parts.push('ins.adsbygoogle');
+                    parts.push('iframe[src*="doubleclick"]');
+                    parts.push('iframe[src*="googlesyndication"]');
+                    window.__yueAdCandidateSelector = parts.join(',');
+                    return window.__yueAdCandidateSelector;
+                }
+
                 function scanAndRemove() {
                     try {
                         // Skip scanning when in fullscreen to avoid flicker
@@ -1069,18 +1130,42 @@ object AdRemovalScripts {
                         var root = document.documentElement || document.body;
                         if (!root) return;
 
-                        var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-                            acceptNode: function(node) {
-                                if (isLikelyAd(node)) return NodeFilter.FILTER_ACCEPT;
-                                return NodeFilter.FILTER_SKIP;
-                            }
-                        });
-
+                        // PERF: dulu TreeWalker mengunjungi SEMUA elemen dan memanggil
+                        // isLikelyAd (getBoundingClientRect + getComputedStyle + textContent
+                        // subtree) untuk masing-masing. Di halaman Next.js 650KB itu berarti
+                        // main thread beku beberapa detik, tepat sebelum hydration/lazy-load
+                        // jalan — halaman tampak "stuck" sampai di-reload manual.
+                        // Sekarang hanya kandidat yang punya sinyal iklan (class/id/attr/URL)
+                        // yang diperiksa.
                         var toRemove = [];
-                        var current;
-                        while ((current = walker.nextNode())) {
-                            toRemove.push(current);
-                        }
+                        try {
+                            var cands = root.querySelectorAll(getAdCandidateSelector());
+                            var maxCands = Math.min(cands.length, 250);
+                            for (var ci = 0; ci < maxCands; ci++) {
+                                var cand = cands[ci];
+                                if (!cand || cand === root) continue;
+                                // Filter murah dulu sebelum path mahal (rect/style).
+                                if (hasAdClassName(cand) || hasAdAttribute(cand) || hasAdUrl(cand)) {
+                                    if (isLikelyAd(cand)) toRemove.push(cand);
+                                }
+                            }
+                        } catch(e) {}
+
+                        // Pass teks: hanya elemen daun (tanpa anak elemen) dengan teks pendek,
+                        // dan dibatasi waktu 25ms supaya halaman raksasa tetap responsif.
+                        try {
+                            var leaves = root.querySelectorAll('div,span,aside,section,ins,figure');
+                            var maxNodes = Math.min(leaves.length, 4000);
+                            var start = (window.performance && window.performance.now) ? window.performance.now() : 0;
+                            for (var li = 0; li < maxNodes; li++) {
+                                if (start && (li & 255) === 0 && (window.performance.now() - start) > 25) break;
+                                var ln = leaves[li];
+                                if (!ln || ln.childElementCount !== 0) continue;
+                                var lt = ln.textContent || '';
+                                if (lt.length < 5 || lt.length > 240) continue;
+                                if (hasAdText(ln) && isLikelyAd(ln)) toRemove.push(ln);
+                            }
+                        } catch(e) {}
 
                         for (var i = 0; i < toRemove.length; i++) {
                             removeAd(toRemove[i]);
@@ -1290,7 +1375,7 @@ object AdRemovalScripts {
                                 var interactiveCount = el.querySelectorAll('button, a, input, select, [role="button"]').length;
                                 if (interactiveCount >= 2) continue;
 
-                                var elText = (el.textContent || '').toLowerCase().trim();
+                                var elText = safeText(el, 2000).trim();
                                 var elClassId = ((el.className || '') + ' ' + (el.id || '')).toLowerCase();
 
                                 // Harus punya minimal 1 ad-related signal:
@@ -1328,19 +1413,18 @@ object AdRemovalScripts {
 
                 scanAndRemove();
 
-                // Reduced scan schedule: only 3 follow-up scans (was 10+)
+                // Jadwal scan: 2 kali setelah load. Dulu 3 kali + interval 5 detik
+                // selama 30 detik — pemindaian berulang yang menahan main thread
+                // saat situs sedang hydration / lazy-load.
                 if (document.readyState === 'complete' || document.readyState === 'interactive') {
-                    setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 800);
-                    setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 3000);
-                    setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 8000);
+                    setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 1200);
+                    setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 4500);
                 } else {
                     document.addEventListener('DOMContentLoaded', function() {
                         scanAndRemove();
                         killVideoInterstitials();
                         killAdOverlays();
-                        setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 1000);
-                        setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 4000);
-                        setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 9000);
+                        setTimeout(function() { scanAndRemove(); killVideoInterstitials(); killAdOverlays(); }, 2000);
                     });
                 }
 
@@ -1386,24 +1470,20 @@ object AdRemovalScripts {
                 }
 
                 if (!window.__yueRescanTimer) {
-                    // Passive rescans: full-DOM TreeWalker every 5s, capped at 30s — but only
-                    // AFTER the page has loaded so scans never compete with hydration/lazy render
-                    var startRescans = function() {
+                    // Satu pass tambahan setelah halaman idle. Interval 5 detik (6x)
+                    // dihapus: MutationObserver sudah menangani iklan yang disisipkan
+                    // dinamis, dan scan berulang terbukti membuat situs SSR berat.
+                    var runRescan = function() {
                         if (window.__yueRescanTimer) return;
-                        window.__yueRescanTimer = setInterval(function() {
+                        window.__yueRescanTimer = setTimeout(function() {
+                            window.__yueRescanTimer = null;
                             try { scanAndRemove(); } catch(e) {}
-                        }, 5000);
-                        setTimeout(function() {
-                            if (window.__yueRescanTimer) {
-                                clearInterval(window.__yueRescanTimer);
-                                window.__yueRescanTimer = null;
-                            }
-                        }, 30000);
+                        }, 9000);
                     };
                     if (document.readyState === 'complete') {
-                        startRescans();
+                        runRescan();
                     } else {
-                        window.addEventListener('load', startRescans, { once: true });
+                        window.addEventListener('load', runRescan, { once: true });
                     }
                 }
 

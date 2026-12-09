@@ -57,6 +57,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -225,7 +228,19 @@ fun TabSwitcherScreen(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (!showPrivateTabsOnly) accentNormal else inactiveTabText,
-                                modifier = Modifier.offset(y = (-2.5).dp)
+                                // Trim font padding + lineHeight pas 10sp supaya posisi
+                                // angka di-center dari tinta glyph-nya, bukan dari
+                                // metrik font (di MiSans angka condong ke kanan).
+                                // Offset -0,5dp kompensasi condong ke kanan di HP.
+                                modifier = Modifier.offset(x = (-0.5).dp),
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    lineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Center,
+                                        trim = LineHeightStyle.Trim.Both
+                                    ),
+                                    lineHeight = 10.sp
+                                )
                             )
                         }
                     }

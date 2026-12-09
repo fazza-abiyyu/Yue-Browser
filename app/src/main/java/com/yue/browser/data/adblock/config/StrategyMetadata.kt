@@ -16,6 +16,7 @@ data class RuleMetadata(
     val dangerousElements: RuleFileInfo,
     val gamblingModerate: RuleFileInfo,
     val gamblingStrict: RuleFileInfo,
+    val cookieBannerSelectors: RuleFileInfo,
 )
 
 data class RuleFileInfo(

@@ -181,7 +181,19 @@ class DownloadRepositoryImpl : DownloadRepository {
                     )
                 )
             }
-            _downloads.value = list
+            // Status DOWNLOADING/PENDING dari sesi sebelumnya sudah basi: aplikasi
+            // pernah mati, tidak ada coroutine yang masih jalan. Kalau dibiarkan,
+            // dedup di startDownload menganggap masih berjalan dan klik unduh
+            // berikutnya diabaikan selamanya. Tandai PAUSED agar bisa dilanjutkan.
+            val recovered = list.map { item ->
+                val jobActive = downloadJobs[item.id]?.any { it.isActive } == true
+                if (!jobActive && (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.PENDING)) {
+                    item.copy(status = DownloadStatus.PAUSED)
+                } else {
+                    item
+                }
+            }
+            _downloads.value = recovered
         } catch (e: Exception) {
             _downloads.value = emptyList()
         }
@@ -363,6 +375,11 @@ class DownloadRepositoryImpl : DownloadRepository {
                 )
 
             } catch (e: Exception) {
+                // HEAD gagal (banyak server menolak/menutup koneksi untuk HEAD).
+                // Coba ambil header lewat GET Range: 0-0 supaya nama file dan tipe
+                // konten tetap diketahui — tanpa ini tebakan nama jadi "….bin".
+                val fallback = probeHeadersWithGet(currentUrl, downloadId)
+                if (fallback != null) return fallback
                 return ProbeInfo(
                     finalUrl = currentUrl,
                     contentLength = -1L,
@@ -386,14 +403,82 @@ class DownloadRepositoryImpl : DownloadRepository {
         )
     }
 
-    private fun extractExtension(contentDisposition: String?, url: String, mimeType: String?): String? {
-        if (!mimeType.isNullOrBlank() && mimeType != "application/octet-stream") {
-            val mimeExt = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-            if (!mimeExt.isNullOrEmpty() && mimeExt != "bin") {
-                return "." + mimeExt.toLowerCase(java.util.Locale.US)
+    /**
+     * Ambil header unduhan lewat GET dengan Range: bytes=0-0 — dipakai saat HEAD
+     * ditolak/digagalkan server. Body tidak dibaca (langsung disconnect), hanya
+     * header-nya: Content-Disposition, Content-Type, Content-Range.
+     */
+    private fun probeHeadersWithGet(url: String, downloadId: String?): ProbeInfo? {
+        var currentUrl = url
+        var redirectCount = 0
+        val maxRedirects = 5
+        while (redirectCount < maxRedirects) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = URL(currentUrl).openConnection() as HttpURLConnection
+                conn.requestMethod = "GET"
+                applyBrowserLikeHeaders(conn, currentUrl, withRange = true, downloadId = downloadId)
+                conn.setRequestProperty("Range", "bytes=0-0")
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                conn.instanceFollowRedirects = false
+                conn.connect()
+
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == 307 || code == 308
+                ) {
+                    val newUrl = conn.getHeaderField("Location")
+                    if (!newUrl.isNullOrEmpty()) {
+                        currentUrl = resolveRedirectUrl(currentUrl, newUrl)
+                        redirectCount++
+                        conn.disconnect()
+                        continue
+                    }
+                }
+                if (code < 200 || code >= 300) {
+                    conn.disconnect()
+                    return null
+                }
+
+                val acceptRanges = conn.getHeaderField("Accept-Ranges")
+                val contentRange = conn.getHeaderField("Content-Range")
+                val supportsRange = code == HttpURLConnection.HTTP_PARTIAL ||
+                    (acceptRanges?.contains("bytes", ignoreCase = true) == true) ||
+                    (contentRange?.contains("bytes", ignoreCase = true) == true)
+                val totalFromRange = contentRange
+                    ?.substringAfterLast('/', "")
+                    ?.trim()
+                    ?.toLongOrNull()
+                val contentLength = when {
+                    totalFromRange != null && totalFromRange > 0 -> totalFromRange
+                    code == HttpURLConnection.HTTP_PARTIAL -> conn.contentLengthLong
+                    else -> conn.contentLengthLong
+                }
+
+                return ProbeInfo(
+                    finalUrl = currentUrl,
+                    contentLength = contentLength,
+                    supportsRange = supportsRange,
+                    contentDisposition = conn.getHeaderField("Content-Disposition"),
+                    contentType = conn.contentType,
+                    responseCode = code
+                )
+            } catch (_: Exception) {
+                return null
+            } finally {
+                conn?.disconnect()
             }
         }
+        return null
+    }
 
+    private fun extractExtension(contentDisposition: String?, url: String, mimeType: String?): String? {
+        // Prioritas: nama file di Content-Disposition (paling akurat) → MIME → URL.
+        // Urutan lama (MIME duluan) bikin file .apk jadi .zip karena server sering
+        // kirim Content-Type generik, dan ekstensi tebakan URL kalah dari MIME.
         if (!contentDisposition.isNullOrBlank()) {
             val cdLower = contentDisposition.toLowerCase(java.util.Locale.US)
             val index = cdLower.indexOf("filename=")
@@ -431,6 +516,13 @@ class DownloadRepositoryImpl : DownloadRepository {
                         return "." + ext.toLowerCase(java.util.Locale.US)
                     }
                 }
+            }
+        }
+
+        if (!mimeType.isNullOrBlank() && mimeType != "application/octet-stream") {
+            val mimeExt = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+            if (!mimeExt.isNullOrEmpty() && mimeExt != "bin") {
+                return "." + mimeExt.toLowerCase(java.util.Locale.US)
             }
         }
 
@@ -530,10 +622,22 @@ class DownloadRepositoryImpl : DownloadRepository {
 
         val existingDownload = _downloads.value.find { it.url == url }
         if (existingDownload != null) {
-            if (existingDownload.status == DownloadStatus.DOWNLOADING) return
-            if (existingDownload.status == DownloadStatus.PAUSED) {
-                resumeDownload(existingDownload.id, context)
-                return
+            val jobActive = downloadJobs[existingDownload.id]?.any { it.isActive } == true
+            val inProgress = existingDownload.status == DownloadStatus.DOWNLOADING ||
+                existingDownload.status == DownloadStatus.PENDING
+            when {
+                // Benar-benar sedang berjalan — jangan duplikasi
+                inProgress && jobActive -> return
+                // Status jalan tapi tidak ada coroutine-nya (aplikasi sempat mati /
+                // job bocor) — lanjutkan dari partway yang ada, jangan diabaikan
+                inProgress -> {
+                    resumeDownload(existingDownload.id, context)
+                    return
+                }
+                existingDownload.status == DownloadStatus.PAUSED -> {
+                    resumeDownload(existingDownload.id, context)
+                    return
+                }
             }
         }
 
@@ -577,6 +681,100 @@ class DownloadRepositoryImpl : DownloadRepository {
             }
             saveDownloads(force = true)
             performMultiPartDownload(downloadItem.id, probe.finalUrl, filePath, context)
+        }
+    }
+
+    /**
+     * Download yang isinya dibaca dari halaman (blob:/data: URL) — URL-nya
+     * bukan jaringan, jadi tidak bisa lewat HttpURLConnection. File ditulis
+     * per potongan hasil pembacaan JS di halaman (lihat BlobDownloadHelper).
+     *
+     * @param readNextChunk mengembalikan potongan berikutnya; null = selesai.
+     *   Dipanggil dengan callback onTotalSize(baru) begitu ukuran diketahui.
+     *   Melempar exception → status FAILED.
+     */
+    fun startBlobDownload(
+        url: String,
+        fileName: String,
+        mimeType: String?,
+        context: android.content.Context,
+        readNextChunk: suspend (onTotalSize: (Long) -> Unit) -> ByteArray?,
+    ) {
+        initialize(context)
+        val downloadId = java.util.UUID.randomUUID().toString()
+        coroutineScope.launch {
+            val settings = SettingsRepositoryImpl.instance.settingsFlow.value
+            val subDir = settings.downloadDirectory.trim()
+            val isSaf = subDir.startsWith("content://")
+            val filePath = determineFilePath(context, fileName, subDir, isSaf, mimeType)
+            val downloadItem = DownloadItem(
+                id = downloadId,
+                url = url,
+                fileName = fileName,
+                filePath = filePath,
+                status = DownloadStatus.PENDING,
+                connectionCount = 1
+            )
+            stateMutex.withLock { _downloads.value = _downloads.value + downloadItem }
+            saveDownloads(force = true)
+
+            val finalPath = ensureFileExistsAndGetUri(downloadId, context)
+            if (finalPath.isEmpty()) {
+                updateDownloadStatus(downloadId, DownloadStatus.FAILED)
+                return@launch
+            }
+
+            var writer: FileWriterWrapper? = null
+            try {
+                updateDownloadStatus(downloadId, DownloadStatus.DOWNLOADING)
+                writer = createFileWriter(finalPath, context)
+                // Tulis dari posisi 0 DAN potong sisa file lama (kalau nama file
+                // pernah dipakai percobaan sebelumnya) — kalau tidak, file jadi
+                // sampah menumpuk di belakang konten baru.
+                writer.seek(0)
+                writer.setLength(0)
+
+                var written = 0L
+                var totalKnown = 0L
+                var lastProgress = 0L
+                while (true) {
+                    val chunk = readNextChunk { size ->
+                        if (size > 0 && totalKnown != size) {
+                            totalKnown = size
+                            coroutineScope.launch { updateDownloadTotalSize(downloadId, size) }
+                        }
+                    } ?: break
+                    writer.write(chunk, 0, chunk.size)
+                    written += chunk.size
+                    val now = System.currentTimeMillis()
+                    if (now - lastProgress > PROGRESS_UPDATE_INTERVAL_MS) {
+                        updateDownloadProgress(downloadId, written, totalKnown)
+                        lastProgress = now
+                    }
+                }
+                writer.close()
+                writer = null
+
+                updateDownloadTotalSize(downloadId, written)
+                updateDownloadProgress(downloadId, written, written)
+                updateDownloadStatus(downloadId, DownloadStatus.COMPLETED)
+                saveDownloads(force = true)
+                val done = stateMutex.withLock { _downloads.value.find { it.id == downloadId } }
+                val ctx = appContext
+                if (done != null && ctx != null) {
+                    DownloadNotifier.showCompleted(ctx, done)
+                }
+                android.util.Log.d("DownloadRepository", "Blob download completed: $fileName ($written bytes)")
+            } catch (e: Exception) {
+                android.util.Log.e("DownloadRepository", "Blob download failed: $fileName", e)
+                try { writer?.close() } catch (_: Exception) {}
+                updateDownloadStatus(downloadId, DownloadStatus.FAILED)
+                val failed = stateMutex.withLock { _downloads.value.find { it.id == downloadId } }
+                val ctx = appContext
+                if (failed != null && ctx != null) {
+                    DownloadNotifier.showFailed(ctx, failed, e.message ?: "Gagal mengunduh")
+                }
+            }
         }
     }
 
@@ -720,11 +918,13 @@ class DownloadRepositoryImpl : DownloadRepository {
     private interface FileWriterWrapper : java.io.Closeable {
         fun seek(position: Long)
         fun write(buffer: ByteArray, offset: Int, length: Int)
+        fun setLength(length: Long)
     }
 
     private class LocalFileWriter(private val raf: RandomAccessFile) : FileWriterWrapper {
         override fun seek(position: Long) { raf.seek(position) }
         override fun write(buffer: ByteArray, offset: Int, length: Int) { raf.write(buffer, offset, length) }
+        override fun setLength(length: Long) { raf.setLength(length) }
         override fun close() { raf.close() }
     }
 
@@ -736,6 +936,9 @@ class DownloadRepositoryImpl : DownloadRepository {
         override fun seek(position: Long) { channel.position(position) }
         override fun write(buffer: ByteArray, offset: Int, length: Int) {
             channel.write(java.nio.ByteBuffer.wrap(buffer, offset, length))
+        }
+        override fun setLength(length: Long) {
+            try { channel.truncate(length) } catch (_: Exception) {}
         }
         override fun close() {
             try { fos.close() } catch (_: Exception) {}
@@ -839,7 +1042,7 @@ class DownloadRepositoryImpl : DownloadRepository {
         return chunks
     }
 
-    private fun startSingleConnectionDownload(url: String, fileName: String, filePath: String, context: android.content.Context, downloadId: String) {
+    private fun startSingleConnectionDownload(url: String, fileName: String, filePath: String, context: android.content.Context, downloadId: String, resumeFromExisting: Boolean = false) {
         val downloadItem = DownloadItem(
             id = downloadId,
             url = url,
@@ -849,7 +1052,7 @@ class DownloadRepositoryImpl : DownloadRepository {
             connectionCount = 1
         )
 
-        coroutineScope.launch {
+        val job = coroutineScope.launch {
             stateMutex.withLock {
                 if (!_downloads.value.any { it.id == downloadId }) {
                     _downloads.value = _downloads.value + downloadItem
@@ -868,7 +1071,9 @@ class DownloadRepositoryImpl : DownloadRepository {
             var inputStream: java.io.InputStream? = null
 
             try {
-                val downloadedBytes = getFileLength(finalPath, context)
+                // Unduhan baru selalu mulai dari 0 dan membuang sisa file lama;
+                // hanya lanjutan (resume) yang boleh memakai panjang file yang ada.
+                var downloadedBytes = if (resumeFromExisting) getFileLength(finalPath, context) else 0L
 
                 updateDownloadStatus(downloadId, DownloadStatus.DOWNLOADING)
 
@@ -891,6 +1096,11 @@ class DownloadRepositoryImpl : DownloadRepository {
                     return@launch
                 }
                 if (responseCode == HttpURLConnection.HTTP_OK || responseCode == HttpURLConnection.HTTP_PARTIAL) {
+                    if (responseCode == HttpURLConnection.HTTP_OK && downloadedBytes > 0) {
+                        // Server mengabaikan header Range. Kalau ditulis dari tengah
+                        // file, isinya jadi campuran dua versi — mulai dari awal.
+                        downloadedBytes = 0
+                    }
                     val totalSize = if (downloadedBytes > 0 && responseCode == HttpURLConnection.HTTP_PARTIAL) {
                         connection.contentLengthLong + downloadedBytes
                     } else {
@@ -901,6 +1111,9 @@ class DownloadRepositoryImpl : DownloadRepository {
                     updateDownloadProgress(downloadId, downloadedBytes, totalSize)
 
                     outputStream = createFileWriter(finalPath, context)
+                    if (downloadedBytes == 0L) {
+                        outputStream.setLength(0)
+                    }
                     outputStream.seek(downloadedBytes)
 
                     inputStream = connection.inputStream
@@ -923,6 +1136,19 @@ class DownloadRepositoryImpl : DownloadRepository {
                             updateDownloadProgress(downloadItem.id, totalRead, totalSize)
                             lastProgressUpdate = now
                         }
+                    }
+
+                    if (totalSize > 0 && totalRead < totalSize) {
+                        // Server memutus koneksi lebih awal — jangan ditandai selesai.
+                        // File setengah jadi (misal APK) rusak kalau dipasang.
+                        android.util.Log.e("DownloadRepository", "Unduhan tidak lengkap: $totalRead/$totalSize byte untuk $fileName")
+                        updateDownloadStatus(downloadItem.id, DownloadStatus.FAILED)
+                        saveDownloads(force = true)
+                        val partial = stateMutex.withLock { _downloads.value.find { it.id == downloadItem.id } }
+                        if (partial != null) {
+                            appContext?.let { DownloadNotifier.showFailed(it, partial, "File tidak lengkap ($totalRead/$totalSize byte)") }
+                        }
+                        return@launch
                     }
 
                     updateDownloadStatus(downloadItem.id, DownloadStatus.COMPLETED)
@@ -958,6 +1184,9 @@ class DownloadRepositoryImpl : DownloadRepository {
                 downloadJobs.remove(downloadItem.id)
             }
         }
+        // Daftarkan job-nya supaya dedup startDownload melihat unduhan ini
+        // benar-benar berjalan, dan tombol batal benar-benar mematikannya.
+        downloadJobs[downloadId] = mutableListOf(job)
     }
 
     override fun rebuildChunksAndResume(id: String, newConnectionCount: Int, context: android.content.Context) {
@@ -1057,31 +1286,54 @@ class DownloadRepositoryImpl : DownloadRepository {
 
             val responseCode = connection.responseCode
             android.util.Log.d("DownloadRepository", "$chunkInfo Mendapatkan respon kode HTTP: $responseCode")
+            if (requestStartByte > 0 && responseCode == HttpURLConnection.HTTP_OK) {
+                // Server mengabaikan header Range dan mengirim SELURUH file dari
+                // awal. Menulisnya dari requestStartByte menimpa file pada posisi
+                // salah → file korup. Gagalkan chunk ini, jangan hasilkan file rusak.
+                android.util.Log.e("DownloadRepository", "$chunkInfo Server mengabaikan Range (HTTP 200 untuk bytes=$requestStartByte-)")
+                updateChunkStatus(downloadId, chunk.id, ChunkStatus.FAILED)
+                checkDownloadFailed(downloadId, "Server tidak mendukung pengunduhan bersamaan")
+                return
+            }
             if (responseCode == HttpURLConnection.HTTP_PARTIAL || responseCode == HttpURLConnection.HTTP_OK) {
                 outputStream = createFileWriter(filePath, context)
                 outputStream.seek(requestStartByte)
 
                 inputStream = connection.inputStream
                 val buffer = ByteArray(8192)
-                var bytesRead: Int
+                var bytesRead: Int = 0
                 var totalRead = chunk.downloadedByte
                 var lastProgressUpdate = 0L
+                val chunkSize = chunk.endByte - chunk.startByte + 1
 
-                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                while (totalRead < chunkSize && inputStream.read(buffer).also { bytesRead = it } != -1) {
                     if (isDownloadPaused(downloadId)) {
                         android.util.Log.d("DownloadRepository", "$chunkInfo Jeda dideteksi. Menghentikan unduhan chunk.")
                         updateChunkStatus(downloadId, chunk.id, ChunkStatus.PENDING)
                         return
                     }
 
-                    outputStream.write(buffer, 0, bytesRead)
-                    totalRead += bytesRead
+                    // Jangan melewati batas chunk — pada HTTP 200 server mengirim
+                    // lebih banyak data daripada rentang yang diminta.
+                    val remaining = chunkSize - totalRead
+                    val writeLen = if (bytesRead.toLong() > remaining) remaining.toInt() else bytesRead
+                    outputStream.write(buffer, 0, writeLen)
+                    totalRead += writeLen
 
                     val now = System.currentTimeMillis()
                     if (now - lastProgressUpdate > PROGRESS_UPDATE_INTERVAL_MS) {
                         updateChunkProgress(downloadId, chunk.id, totalRead)
                         lastProgressUpdate = now
                     }
+                }
+
+                if (totalRead < chunkSize) {
+                    // Koneksi terputus sebelum batas chunk — jangan ditandai selesai;
+                    // file akhirnya tidak lengkap dan rusak (misal APK tidak bisa dipasang).
+                    android.util.Log.e("DownloadRepository", "$chunkInfo Tidak lengkap: $totalRead/$chunkSize byte")
+                    updateChunkStatus(downloadId, chunk.id, ChunkStatus.FAILED)
+                    checkDownloadFailed(downloadId, "Koneksi terputus ($totalRead/$chunkSize byte)")
+                    return
                 }
 
                 android.util.Log.d("DownloadRepository", "$chunkInfo Selesai mengunduh seluruh jangkauan byte.")
@@ -1181,10 +1433,9 @@ class DownloadRepositoryImpl : DownloadRepository {
             saveDownloads()
 
             if (download.chunks.isEmpty()) {
-                val job = coroutineScope.launch {
-                    startSingleConnectionDownload(download.url, download.fileName, download.filePath, context, id)
-                }
-                downloadJobs[id] = mutableListOf(job)
+                // startSingleConnectionDownload mendaftarkan job-nya sendiri;
+                // resumeFromExisting=true supaya sisa file boleh dipakai lanjut.
+                startSingleConnectionDownload(download.url, download.fileName, download.filePath, context, id, resumeFromExisting = true)
             } else {
                 performMultiPartDownload(id, download.url, download.filePath, context)
             }

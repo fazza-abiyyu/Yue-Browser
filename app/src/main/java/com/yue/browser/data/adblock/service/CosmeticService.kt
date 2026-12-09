@@ -11,6 +11,7 @@ import com.yue.browser.domain.model.BrowserSettings
 import com.yue.browser.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -22,6 +23,24 @@ class CosmeticService(
     private val settingsRepo: SettingsRepository? = null,
 ) {
     private val tag = "CosmeticService"
+
+    // Satu scope untuk semua pekerjaan CSS-building. Sebelumnya tiap page load
+    // membuat CoroutineScope baru yang tidak pernah di-cancel (bocor).
+    private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // Cache CSS per host. getCosmeticCSS memilah ribuan rule untuk setiap page
+    // start; hasilnya selalu sama selama versi aturan + host sama.
+    private val cssCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun cachedCosmeticCss(url: String, host: String, policy: AdBlockPolicy?): String {
+        val version = cosmeticEngine.version
+        val key = "v" + version + "|" + host
+        cssCache[key]?.let { return it }
+        val css = getCosmeticCSS(url, policy)
+        if (cssCache.size > 64) cssCache.clear()
+        cssCache[key] = css
+        return css
+    }
 
     /**
      * Build CSS hide rules dari user-picked selectors (persistent via picker).
@@ -80,9 +99,9 @@ class CosmeticService(
         }) {
             return
         }
-        val scope = CoroutineScope(Dispatchers.Default)
+        val scope = workerScope
         scope.launch {
-            val cosmeticCss = getCosmeticCSS(url ?: "", policy)
+            val cosmeticCss = cachedCosmeticCss(url ?: "", cleanHost, policy)
             val userCss = buildUserBlockedCss(cleanHost)
             val combinedCss = cosmeticCss + userCss
             val combinedScript = AdRemovalScripts.buildCombinedScript(combinedCss)
@@ -90,6 +109,14 @@ class CosmeticService(
 
             view?.post {
                 try {
+                    // Guard: kalau tab sudah pindah host sebelum CSS selesai dibuat,
+                    // jangan inject selector milik host lama ke dokumen baru.
+                    val currentHost = try {
+                        view.url?.let { android.net.Uri.parse(it).host?.lowercase(java.util.Locale.US)?.removePrefix("www.")?.removePrefix("m.") }
+                    } catch (e: Exception) { null }
+                    if (cleanHost.isNotEmpty() && currentHost != null && currentHost.isNotEmpty() && currentHost != cleanHost) {
+                        return@post
+                    }
                     view.evaluateJavascript(combinedScript) { _ ->
                         onBlockCount?.invoke(count)
                     }

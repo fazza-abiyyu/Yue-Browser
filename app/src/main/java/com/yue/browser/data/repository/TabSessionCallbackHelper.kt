@@ -116,8 +116,16 @@ object TabSessionCallbackHelper {
                     )
                 }
                 if (changed) {
-                    if (!isPrivate && prevUrl != u && u.isNotBlank() && !u.startsWith("yue://") && !u.startsWith("about:")) {
-                        com.yue.browser.data.repository.HistoryRepositoryImpl.instance.addHistory(u, t)
+                    // data:/about:/blob: tidak boleh masuk riwayat — URL WebView untuk
+                    // halaman error (loadData) bisa berupa "data:text/html,...".
+                    //
+                    // Judulnya sengaja DIKOSONGKAN: stateCallback ini dipanggil saat URL
+                    // baru mulai dimuat, sehingga session.title masih judul HALAMAN SEBELUMNYA
+                    // (atau judul halaman error). Repository akan mempertahankan judul lama
+                    // untuk URL yang sudah pernah dikunjungi, dan kalau belum ada, jatuh ke
+                    // URL — judul asli menyusul lewat onReceivedTitle/onPageFinished.
+                    if (!isPrivate && prevUrl != u && HistoryRepositoryImpl.isRecordableUrl(u)) {
+                        HistoryRepositoryImpl.instance.addHistory(u, "")
                     }
                     if (initialUrl != u) {
                         Thread {

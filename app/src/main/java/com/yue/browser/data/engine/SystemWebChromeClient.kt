@@ -120,7 +120,17 @@ class SystemWebChromeClient(
             hideLockButton(button)
         }
         hideRunnable = runnable
-        mainHandler.postDelayed(runnable, 2000)
+        mainHandler.postDelayed(runnable, 3500)
+    }
+
+    /**
+     * Dipanggil MainActivity saat orientasi device berubah. Kalau sedang
+     * fullscreen, tombol lock dimunculkan lagi (dan timer hide-nya di-reset).
+     */
+    fun showLockButtonIfFullscreen() {
+        if (customView == null) return
+        val btn = lockButton ?: return
+        showLockButton(btn)
     }
 
     private fun hideLockButton(button: android.view.View) {
@@ -573,6 +583,18 @@ class SystemWebChromeClient(
                 } else {
                     t ?: "Yue Browser"
                 }
+                // <title> sering datang SETELAH onPageFinished, sehingga entri riwayat sempat
+                // tersimpan dengan judul sementara (URL mentah / "about:blank"). Backfill di
+                // sini tanpa menaikkan hitungan kunjungan, dan hanya untuk URL yang layak.
+                // Dokumen halaman error (loadDataWithBaseURL) juga punya title — bukan judul
+                // situs asli, jadi jangan dipakai untuk meng-overwrite.
+                val isErrorDocument = session.isShowingErrorPage ||
+                    view?.originalUrl?.startsWith("data:") == true
+                if (!isErrorDocument && !isPrivate &&
+                    com.yue.browser.data.repository.HistoryRepositoryImpl.isRecordableUrl(newUrl)
+                ) {
+                    com.yue.browser.data.repository.HistoryRepositoryImpl.instance.updateTitle(newUrl, session.title)
+                }
                 session.stateCallback?.invoke(
                     displayUrl,
                     session.title,
@@ -680,7 +702,7 @@ class SystemWebChromeClient(
                         hideLockButton(btn)
                     }
                     hideRunnable = runnable
-                    mainHandler.postDelayed(runnable, 2000)
+                    mainHandler.postDelayed(runnable, 3500)
                 }
                 
                 // Create speedup badge
@@ -721,15 +743,13 @@ class SystemWebChromeClient(
                 this.speedupBadge = badge
                 isOrientationLocked = isLockedPref
                 
-                container.onTouchScreen = {
-                    val lBtn = this.lockButton
-                    if (lBtn != null) {
-                        if (lBtn.visibility == android.view.View.VISIBLE && lBtn.alpha > 0.5f) {
-                            hideLockButton(lBtn)
-                        } else {
-                            showLockButton(lBtn)
-                        }
-                    }
+                container.onSingleTapScreen = {
+                    this.lockButton?.let { showLockButton(it) }
+                }
+
+                container.onDoubleTapScreen = {
+                    hideRunnable?.let { mainHandler.removeCallbacks(it) }
+                    this.lockButton?.let { hideLockButton(it) }
                 }
                 
                 container.onSpeedupStart = {
@@ -841,17 +861,16 @@ class SystemWebChromeClient(
                 )
                 
                 if (isOrientationLocked) {
-                    val config = context.resources.configuration
-                    if (config.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
-                        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
-                    } else {
-                        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                    }
+                    // Kunci di orientasi SAAT INI saat masuk fullscreen — sama seperti
+                    // tombol lock di dalam fullscreen. Dulu portrait dipaksa landscape,
+                    // sehingga video portrait hasil lock sesi landscape sebelumnya
+                    // malah menolak masuk fullscreen.
+                    activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
                 } else {
                     activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
                 }
                 
-                // Show initially for 2 seconds
+                // Show initially for 3.5 seconds
                 showLockButton(btn)
             }
 
@@ -1066,12 +1085,16 @@ class SystemWebChromeClient(
 private class FullscreenContainer(context: android.content.Context) : android.widget.FrameLayout(context) {
     var lockButton: android.view.View? = null
     var speedupBadge: android.view.View? = null
-    var onTouchScreen: (() -> Unit)? = null
+    var onSingleTapScreen: (() -> Unit)? = null
+    var onDoubleTapScreen: (() -> Unit)? = null
     var onSpeedupStart: (() -> Unit)? = null
     var onSpeedupEnd: (() -> Unit)? = null
 
     private var isHolding = false
     private var hasTriggeredSpeedup = false
+    private var downTime = 0L
+    private var lastTapEndTime = 0L
+    private var downOnLockButton = false
     private var holdDetectorRunnable: Runnable? = null
     private var speedupTimeoutRunnable: Runnable? = null
     private val density = context.resources.displayMetrics.density
@@ -1086,6 +1109,7 @@ private class FullscreenContainer(context: android.content.Context) : android.wi
         targetView.setOnTouchListener { _, ev ->
             when (ev.action) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    downTime = ev.eventTime
                     startHoldDetector(ev.x, ev.y, ev.rawX, ev.rawY)
                     false // let event pass through to video player
                 }
@@ -1095,7 +1119,7 @@ private class FullscreenContainer(context: android.content.Context) : android.wi
                 }
                 android.view.MotionEvent.ACTION_UP,
                 android.view.MotionEvent.ACTION_CANCEL -> {
-                    endHoldDetector(ev.rawX, ev.rawY)
+                    endHoldDetector(ev.rawX, ev.rawY, ev.eventTime)
                     false // let event pass through
                 }
                 else -> false
@@ -1162,7 +1186,7 @@ private class FullscreenContainer(context: android.content.Context) : android.wi
         }
     }
 
-    private fun endHoldDetector(rawX: Float, rawY: Float) {
+    private fun endHoldDetector(rawX: Float, rawY: Float, eventTime: Long) {
         holdDetectorRunnable?.let {
             removeCallbacks(it)
             holdDetectorRunnable = null
@@ -1172,7 +1196,8 @@ private class FullscreenContainer(context: android.content.Context) : android.wi
             speedupTimeoutRunnable = null
         }
 
-        if (hasTriggeredSpeedup || isHolding) {
+        val wasSpeedup = hasTriggeredSpeedup || isHolding
+        if (wasSpeedup) {
             onSpeedupEnd?.invoke()
         }
         hasTriggeredSpeedup = false
@@ -1193,25 +1218,46 @@ private class FullscreenContainer(context: android.content.Context) : android.wi
                 touchOnButton = true
             }
         }
-        if (!touchOnButton) {
-            onTouchScreen?.invoke()
-        }
+        // Tap di layar ditangani di dispatchTouchEvent (setupHoldGesture
+        // tidak pernah dipasang, jadi jalur ini khusus akhir hold-speedup).
     }
 
-    // Keep dispatchTouchEvent as a fallback for touches outside the video view
+    // Deteksi tap layar untuk tombol lock. dispatchTouchEvent selalu
+    // dilewati semua sentuhan sebelum anak-anaknya, jadi jalur ini andal
+    // meski video view menelan event. Event tetap diteruskan apa adanya.
+    // Tap tunggal (<500ms) di luar tombol lock memunculkan tombol lock,
+    // double-tap (jeda <300ms) menyembunyikannya.
     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
         if (ev == null) return super.dispatchTouchEvent(ev)
-        // Only handle lock button touches here; video hold is handled by OnTouchListener
-        when (ev.action) {
+        when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
+                downTime = ev.eventTime
+                downOnLockButton = false
                 val btn = lockButton
                 if (btn != null && btn.visibility == android.view.View.VISIBLE) {
                     val rect = android.graphics.Rect()
                     btn.getGlobalVisibleRect(rect)
                     if (rect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
-                        // Touch on lock button — let it pas
+                        downOnLockButton = true
                     }
                 }
+            }
+            android.view.MotionEvent.ACTION_UP -> {
+                val tapDuration = ev.eventTime - downTime
+                if (!downOnLockButton && tapDuration in 0..500) {
+                    val gap = ev.eventTime - lastTapEndTime
+                    if (gap in 1..300) {
+                        lastTapEndTime = 0L
+                        onDoubleTapScreen?.invoke()
+                    } else {
+                        lastTapEndTime = ev.eventTime
+                        onSingleTapScreen?.invoke()
+                    }
+                }
+                downOnLockButton = false
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                downOnLockButton = false
             }
         }
         return super.dispatchTouchEvent(ev)

@@ -135,8 +135,8 @@ class RedirectService(
                 val qVal = uri.getQueryParameter("q") ?: uri.getQueryParameter("query") ?: ""
                 if (qVal.isNotEmpty()) {
                     val lowerQ = qVal.lowercase(Locale.US)
-                    val strictKeywords = readAssetLines(context, "filters/gambling_strict.txt")
-                    val moderateKeywords = readAssetLines(context, "filters/gambling_moderate.txt")
+                    val strictKeywords = com.yue.browser.data.adblock.RuleFiles.lines(context, "gambling_strict.txt", "filters/gambling_strict.txt")
+                    val moderateKeywords = com.yue.browser.data.adblock.RuleFiles.lines(context, "gambling_moderate.txt", "filters/gambling_moderate.txt")
                     val hasJudolKeyword = strictKeywords.any { lowerQ.contains(it) } ||
                         moderateKeywords.filter { lowerQ.contains(it) }.size >= 2
                     if (hasJudolKeyword) {
@@ -151,13 +151,28 @@ class RedirectService(
     }
 
     fun isDownloadFileUrl(url: String): Boolean {
-        val path = try {
-            android.net.Uri.parse(url).lastPathSegment?.lowercase() ?: ""
+        val uri = try {
+            android.net.Uri.parse(url)
         } catch (_: Exception) { return false }
-        val dot = path.lastIndexOf('.')
-        if (dot == -1 || dot >= path.length - 1) return false
-        val ext = path.substring(dot)
-        return ext in downloadExtensions
+
+        fun hasDownloadExt(value: String): Boolean {
+            val dot = value.lastIndexOf('.')
+            if (dot == -1 || dot >= value.length - 1) return false
+            return value.substring(dot) in downloadExtensions
+        }
+
+        val path = uri.lastPathSegment?.lowercase() ?: ""
+        if (hasDownloadExt(path)) return true
+
+        // URL unduhan sering tidak menyimpan nama file di path, melainkan di
+        // query: /get?file=app.apk, /dl?filename=x.zip. Cek juga nilainya.
+        try {
+            for (name in uri.queryParameterNames) {
+                val value = uri.getQueryParameter(name)?.lowercase() ?: continue
+                if (hasDownloadExt(value)) return true
+            }
+        } catch (_: Exception) { }
+        return false
     }
 
     fun isOAuthOrLoginUrl(url: String, host: String): Boolean {
@@ -285,17 +300,5 @@ class RedirectService(
     ): Boolean {
         if (isUserGesture) return false
         return allowedPopupDomains.none { currentHost == it || currentHost.endsWith(".$it") }
-    }
-
-    private fun readAssetLines(context: Context, path: String): List<String> {
-        return try {
-            context.assets.open(path)
-                .bufferedReader()
-                .readLines()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-        } catch (e: Exception) {
-            emptyList()
-        }
     }
 }

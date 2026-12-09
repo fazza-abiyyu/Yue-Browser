@@ -518,8 +518,20 @@ object TabStorageHelper {
         try {
             val restoredList = view.restoreState(bundle)
             if (restoredList != null) {
-                session.url = view.url ?: tab.url
-                session.title = view.title ?: tab.title
+                // view.url bisa berupa "data:text/html,..." kalau tab terakhir menampilkan
+                // halaman error (loadData) — jangan wariskan itu ke session/tab.
+                val restoredUrlRaw = view.url ?: tab.url
+                session.url = when {
+                    HistoryRepositoryImpl.isRecordableUrl(restoredUrlRaw) -> restoredUrlRaw
+                    HistoryRepositoryImpl.isRecordableUrl(tab.url) -> tab.url
+                    else -> "yue://newtab"
+                }
+                val restoredTitleRaw = view.title ?: ""
+                session.title = when {
+                    HistoryRepositoryImpl.isUsableTitle(restoredTitleRaw) -> restoredTitleRaw
+                    HistoryRepositoryImpl.isUsableTitle(tab.title) -> tab.title
+                    else -> ""
+                }
                 session.updateNavigationState(view)
                 
                 updateTab(tab.id) {

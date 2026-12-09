@@ -134,6 +134,14 @@ class SystemWebViewSession(
     internal var hasReceivedErrorForCurrentLoad: Boolean = false
     internal var suppressAutoSave: Boolean = false
 
+    /**
+     * True tepat sebelum halaman error (loadDataWithBaseURL) dimuat. Dipakai onPageStarted
+     * untuk MENJAGA flag `isShowingErrorPage` saat halaman error sendiri mulai dimuat —
+     * kalau ikut di-reset, judul halaman error ("Webpage not available") akan tercatat
+     * seolah itu judul situs yang gagal dimuat.
+     */
+    internal var errorPageLoadPending: Boolean = false
+
     // Track ad redirect URLs to skip on back navigation
     private val skippedRedirectUrls = mutableSetOf<String>()
 
@@ -411,6 +419,7 @@ class SystemWebViewSession(
         configureWebViewSettings(currentSettings, initialUA)
         setupDownloadListener()
         setupDocumentStartScripts(currentSettings)
+        LongPressMediaMenu.install(webViewInstance, this)
     }
 
     override fun loadUrl(url: String) {
@@ -653,17 +662,24 @@ class SystemWebViewSession(
             if (isDestroyed) return@post
             try {
                 webViewInstance.setBackgroundColor(bgColor)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                    webViewInstance.settings.isAlgorithmicDarkeningAllowed = darkActive
-                } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    @Suppress("DEPRECATION")
-                    webViewInstance.settings.forceDark = if (darkActive) {
-                        android.webkit.WebSettings.FORCE_DARK_ON
-                    } else {
-                        android.webkit.WebSettings.FORCE_DARK_OFF
+                // PERF/STABILITY: jangan set ulang WebSettings saat nilainya sama.
+                // setForceDarkMode dipanggil di setiap onPageStarted; mengganti
+                // WebSettings di tengah navigasi bisa memicu re-layout/reload
+                // renderer dan membuat halaman baru gagal tampil.
+                if (lastForceDarkApplied != darkActive) {
+                    lastForceDarkApplied = darkActive
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        webViewInstance.settings.isAlgorithmicDarkeningAllowed = darkActive
+                    } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        @Suppress("DEPRECATION")
+                        webViewInstance.settings.forceDark = if (darkActive) {
+                            android.webkit.WebSettings.FORCE_DARK_ON
+                        } else {
+                            android.webkit.WebSettings.FORCE_DARK_OFF
+                        }
                     }
+                    webViewInstance.postInvalidate()
                 }
-                webViewInstance.postInvalidate()
 
                 val script = if (darkActive) {
                     """
@@ -705,6 +721,7 @@ class SystemWebViewSession(
     }
 
     @Volatile private var isCapturingThumbnail = false
+    @Volatile private var lastForceDarkApplied: Boolean? = null
 
     override fun captureThumbnail(callback: (Bitmap) -> Unit) {
         // PERF: use PixelCopy (async, GPU-side) instead of WebView.draw(Canvas).

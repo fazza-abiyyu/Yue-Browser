@@ -29,6 +29,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var viewModel: BrowserViewModel
 
+    private var lastOrientation = android.content.res.Configuration.ORIENTATION_UNDEFINED
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -52,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         activeActivity = java.lang.ref.WeakReference(this)
+        lastOrientation = resources.configuration.orientation
         isProcessRecreation = savedInstanceState != null
 
         // Enable edge-to-edge so the app extends under system bars
@@ -140,6 +143,21 @@ class MainActivity : AppCompatActivity() {
             YueTheme(isDarkMode = isDarkTheme) {
                 MainBrowserScreen(viewModel)
             }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val orientation = newConfig.orientation
+        if (orientation == android.content.res.Configuration.ORIENTATION_UNDEFINED) return
+        val changed = lastOrientation != android.content.res.Configuration.ORIENTATION_UNDEFINED &&
+            lastOrientation != orientation
+        lastOrientation = orientation
+        if (changed && ::viewModel.isInitialized) {
+            val activeTab = viewModel.tabs.value.getOrNull(viewModel.activeTabIndex.value)
+            val webView = activeTab?.session?.view as? android.webkit.WebView
+            (webView?.webChromeClient as? com.yue.browser.data.engine.SystemWebChromeClient)
+                ?.showLockButtonIfFullscreen()
         }
     }
 

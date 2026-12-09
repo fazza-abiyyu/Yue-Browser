@@ -76,6 +76,13 @@ class BlockingService(
     // Cache hasil per host — host yang sama di-request berkali-kali dalam satu page load.
     private val judolResultCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
+    /** Called after remote rules sync — drops cached keyword lists so next check re-reads rulesDir. */
+    fun reloadJudolKeywords() {
+        strictJudolKeywords = null
+        moderateJudolKeywords = null
+        judolResultCache.clear()
+    }
+
     fun isJudolHost(context: Context, host: String): Boolean {
         val lowerHost = host.lowercase(Locale.US)
         judolResultCache[lowerHost]?.let { return it }
@@ -92,9 +99,10 @@ class BlockingService(
         // Brand-name keyword fallback
         if (judolBrandKeywords.any { lowerHost.contains(it) }) return true
 
-        // Keyword-based detection from assets (di-cache setelah pembacaan pertama)
+        // Keyword-based detection — synced rulesDir copy preferred, assets fallback
         val strictKeywords = strictJudolKeywords
-            ?: readAssetLines(context, "filters/gambling_strict.txt").also { strictJudolKeywords = it }
+            ?: com.yue.browser.data.adblock.RuleFiles.lines(context, "gambling_strict.txt", "filters/gambling_strict.txt")
+                .also { strictJudolKeywords = it }
         for (keyword in strictKeywords) {
             if (lowerHost.contains(keyword)) {
                 return true
@@ -103,7 +111,8 @@ class BlockingService(
 
         // Moderate keywords — require at least 2 matches
         val moderateKeywords = moderateJudolKeywords
-            ?: readAssetLines(context, "filters/gambling_moderate.txt").also { moderateJudolKeywords = it }
+            ?: com.yue.browser.data.adblock.RuleFiles.lines(context, "gambling_moderate.txt", "filters/gambling_moderate.txt")
+                .also { moderateJudolKeywords = it }
         var moderateMatches = 0
         for (keyword in moderateKeywords) {
             if (lowerHost.contains(keyword)) {
@@ -148,17 +157,5 @@ class BlockingService(
             }
         }
         return false
-    }
-
-    private fun readAssetLines(context: Context, path: String): List<String> {
-        return try {
-            context.assets.open(path)
-                .bufferedReader()
-                .readLines()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-        } catch (e: Exception) {
-            emptyList()
-        }
     }
 }

@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import com.yue.browser.data.adblock.AdBlockEngine
+import com.yue.browser.data.repository.HistoryRepositoryImpl
 import android.os.Build
 import android.util.Log
 import android.webkit.CookieManager
@@ -129,7 +130,16 @@ fun SystemWebViewSession.setupJavaScriptInterfaces() {
                     updateNavigationState(webViewInstance)
                     val isHistoryNav = canGoBack || canGoForward
                     if (currentUrl.isNotEmpty() && (currentUrl != "about:blank" || isDeliberateNewTab || isHistoryNav)) {
-                        val normalizedUrl = if (currentUrl == "about:blank") "yue://newtab" else currentUrl
+                        // WebView bisa melaporkan "data:text/html,..." (halaman error /
+                        // loadData). Jangan pernah simpan itu ke session — pakai URL
+                        // terakhir yang layak, kalau kosong fallback ke new tab.
+                        val lastGoodUrl =
+                            if (HistoryRepositoryImpl.isRecordableUrl(url)) url else "yue://newtab"
+                        val normalizedUrl = when {
+                            currentUrl == "about:blank" -> "yue://newtab"
+                            !HistoryRepositoryImpl.isRecordableUrl(currentUrl) -> lastGoodUrl
+                            else -> currentUrl
+                        }
                         url = normalizedUrl
                         title = webViewInstance.title ?: ""
 
@@ -278,6 +288,12 @@ fun SystemWebViewSession.setupDownloadListener() {
                     Toast.LENGTH_LONG
                 ).show()
             }
+        } else if (url.startsWith("blob:") || url.startsWith("data:")) {
+            // File dibuat DI DALAM halaman (situs konverter client-side:
+            // PDF→dark mode, image tools, dll) lalu diunduh lewat a[download].
+            // URL-nya bukan jaringan — kalau diteruskan ke startDownload pasti
+            // gagal — jadi isinya dibaca dari halaman via JS.
+            BlobDownloadHelper.start(this, url, contentDisposition, mimetype)
         } else {
             try {
                 val fileName = guessFileNameSafe(url, contentDisposition, mimetype)

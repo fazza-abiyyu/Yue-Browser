@@ -21,6 +21,7 @@ data class BrowserSettings(
     val isJavaScriptEnabled: Boolean = true,
     val searchEngineUrl: String = "https://www.google.com/search?q=",
     val isAdBlockEnabled: Boolean = true,
+    val adblockProfile: String = "balanced", // balanced | aggressive | minimal | anti-judol | streaming
     val enabledAddons: Set<String> = emptySet(),
     val customAdBlockFilters: List<String> = emptyList(),
     val speedDials: List<SpeedDialConfig> = listOf(

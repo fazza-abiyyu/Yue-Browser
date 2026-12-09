@@ -11,6 +11,7 @@ interface SettingsRepository {
     fun setJavaScriptEnabled(enabled: Boolean)
     fun setSearchEngineUrl(url: String)
     fun setAdBlockEnabled(enabled: Boolean)
+    fun setAdblockProfile(profile: String)
     fun setAddonEnabled(addonId: String, enabled: Boolean)
     fun saveAddonMetadata(addonId: String, name: String, version: String, author: String, description: String)
     fun addCustomAdBlockFilter(filter: String)

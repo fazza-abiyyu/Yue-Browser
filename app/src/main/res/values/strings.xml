@@ -60,6 +60,10 @@
     <string name="history_empty">No history yet</string>
     <string name="history_search_hint">Search history</string>
     <string name="history_no_match">No matching history</string>
+    <string name="history_filter_all">All</string>
+    <string name="history_filter_today">Today</string>
+    <string name="history_filter_7d">7 days</string>
+    <string name="history_filter_30d">30 days</string>
     <string name="remove_from_history">Remove from history</string>
     <string name="history_just_now">Just now</string>
     <string name="history_minutes_ago">%1$d minutes ago</string>
@@ -132,6 +136,17 @@
     <string name="adblock_elements_summary">%1$d elements on %2$d sites</string>
     <string name="adblock_empty_elements">Use the Block button in the menu to hide elements.</string>
     <string name="adblock_private_domain_hint">Private domain — tap to unlock</string>
+    <string name="adblock_profile_title">Filtering mode</string>
+    <string name="adblock_profile_balanced">Balanced</string>
+    <string name="adblock_profile_aggressive">Aggressive</string>
+    <string name="adblock_profile_minimal">Minimal</string>
+    <string name="adblock_profile_anti_judol">Anti-Judol</string>
+    <string name="adblock_profile_streaming">Streaming</string>
+    <string name="lp_open_new_tab">Open in new tab</string>
+    <string name="lp_copy_link">Copy link</string>
+    <string name="lp_download">Download</string>
+    <string name="lp_link_copied">Link copied</string>
+    <string name="lp_share">Share</string>
 
     <!-- Locked Websites -->
     <string name="locked_websites_title">Website Lock</string>

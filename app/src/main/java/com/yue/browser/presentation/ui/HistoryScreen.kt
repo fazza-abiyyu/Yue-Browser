@@ -4,9 +4,11 @@ import com.yue.browser.R
 import android.content.Context
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,10 +39,13 @@ fun HistoryScreen(
 ) {
     val historyItems by viewModel.history.collectAsState()
     var searchQuery by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf(historyFilterOptions.first()) }
 
-    val filteredItems = remember(historyItems, searchQuery) {
-        if (searchQuery.isBlank()) historyItems
-        else historyItems.filter {
+    val filteredItems = remember(historyItems, searchQuery, selectedFilter) {
+        val cutoff = historyFilterCutoff(selectedFilter)
+        val inRange = historyItems.filter { it.timestamp >= cutoff }
+        if (searchQuery.isBlank()) inRange
+        else inRange.filter {
             it.title.contains(searchQuery, ignoreCase = true) ||
             it.url.contains(searchQuery, ignoreCase = true)
         }
@@ -104,6 +109,34 @@ fun HistoryScreen(
                 ),
                 textStyle = MaterialTheme.typography.bodyMedium
             )
+
+            // Filter rentang waktu — melengkapi kolom pencarian
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                historyFilterOptions.forEach { option ->
+                    val selected = option == selectedFilter
+                    FilterChip(
+                        selected = selected,
+                        onClick = { selectedFilter = option },
+                        label = {
+                            Text(
+                                text = stringResource(option.labelRes),
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    )
+                }
+            }
 
             Spacer(Modifier.height(4.dp))
 
@@ -198,7 +231,7 @@ private fun HistoryItem(
                 text = title,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -252,6 +285,27 @@ private fun formatRelativeTime(timestamp: Long, context: Context): String {
             dateFormat.format(Date(timestamp))
         }
     }
+}
+
+/** Opsi filter rentang waktu di layar riwayat. `days = null` → tanpa batas, `0` → hari ini. */
+private data class HistoryFilterOption(val labelRes: Int, val days: Int?)
+
+private val historyFilterOptions = listOf(
+    HistoryFilterOption(R.string.history_filter_all, null),
+    HistoryFilterOption(R.string.history_filter_today, 0),
+    HistoryFilterOption(R.string.history_filter_7d, 7),
+    HistoryFilterOption(R.string.history_filter_30d, 30)
+)
+
+private fun historyFilterCutoff(option: HistoryFilterOption): Long = when (val days = option.days) {
+    null -> Long.MIN_VALUE
+    0 -> java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    else -> System.currentTimeMillis() - days * 86_400_000L
 }
 
 private sealed class HistoryGroupKey {
