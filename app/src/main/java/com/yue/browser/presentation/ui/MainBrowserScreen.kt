@@ -41,6 +41,8 @@ import com.yue.browser.presentation.ui.components.BrowserBottomBar
 import com.yue.browser.presentation.ui.components.IncognitoLockScreen
 import com.yue.browser.presentation.ui.components.MenuDrawerSheet
 import com.yue.browser.presentation.ui.components.WelcomeScreen
+import com.yue.browser.presentation.ui.components.JudolPromptDialog
+import com.yue.browser.presentation.ui.components.ExternalAppPromptDialog
 import com.yue.browser.presentation.ui.components.SiteSettingsDialog
 import com.yue.browser.presentation.ui.components.TopTranslateBar
 import com.yue.browser.presentation.ui.components.SearchOverlay
@@ -100,6 +102,8 @@ fun MainBrowserScreen(
     var showFindInPage by remember { mutableStateOf(false) }
     var findInPageQuery by remember { mutableStateOf("") }
     val findInPageResult by viewModel.findInPageResult.collectAsState()
+    val judolPrompt by viewModel.judolPrompt.collectAsState()
+    val externalAppPrompt by viewModel.externalAppPrompt.collectAsState()
     val scope = rememberCoroutineScope()
 
     val lockedTabIds by remember(tabs, settings.lockedDomains, settings.webLockAutoLockTimeout) {
@@ -182,6 +186,30 @@ fun MainBrowserScreen(
         }
         if (!isViewingPrivate) {
             hasUnlockedIncognitoSession = false
+        }
+    }
+
+    // Kebocoran layar incognito: setiap kali state terkunci aktif, tutup semua overlay
+    // (menu sheet, history, settings, dll) dan sembunyikan tab switcher — jangan biarkan
+    // konten/modal incognito terlihat sebelum user autentikasi.
+    LaunchedEffect(isIncognitoLocked) {
+        if (isIncognitoLocked) {
+            showMenuSheet = false
+            showSettingsScreen = false
+            showHistoryScreen = false
+            showBookmarksScreen = false
+            showOfflinePagesScreen = false
+            showDownloadsScreen = false
+            showAdblockFiltersScreen = false
+            showPasswordManagerScreen = false
+            showPlaybackSettingsScreen = false
+            showLockedWebsitesScreen = false
+            showSearchOverlay = false
+            showSiteSettingsDialog = false
+            showFindInPage = false
+            showTranslateBar = false
+            isElementPickerActive = false
+            showTabSwitcher = true
         }
     }
 
@@ -821,12 +849,32 @@ fun MainBrowserScreen(
             context = context
         )
 
-        if (showTabSwitcher) {
+        if (showTabSwitcher && !isDraggingTab && !isIncognitoLocked &&
+            !showSettingsScreen && !showHistoryScreen && !showBookmarksScreen &&
+            !showOfflinePagesScreen && !showDownloadsScreen && !showAdblockFiltersScreen &&
+            !showPasswordManagerScreen && !showPlaybackSettingsScreen && !showLockedWebsitesScreen
+        ) {
             UndoCloseTabBanner(
                 viewModel = viewModel,
-                isBottomBarVisible = isBottomBarVisible,
                 isDarkMode = settings.isDarkModeSimulated,
                 context = context
+            )
+        }
+
+        judolPrompt?.takeIf { it.tabId == activeTab.id }?.let { request ->
+            JudolPromptDialog(
+                request = request,
+                onBlock = { viewModel.resolveJudolPrompt(block = true) },
+                onAllow = { viewModel.resolveJudolPrompt(block = false) },
+                onDismiss = { viewModel.dismissJudolPrompt() },
+            )
+        }
+
+        externalAppPrompt?.takeIf { it.tabId == activeTab.id }?.let { request ->
+            ExternalAppPromptDialog(
+                request = request,
+                onConfirm = { viewModel.resolveExternalAppPrompt(confirmed = true) },
+                onCancel = { viewModel.resolveExternalAppPrompt(confirmed = false) },
             )
         }
 

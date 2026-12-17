@@ -38,7 +38,7 @@ class KeywordDetector {
         if (strictMatches > 0) {
             return listOf(
                 DetectionSignal(
-                    type = SignalType.JUDOL_KEYWORD,
+                    type = SignalType.RISKY_KEYWORD,
                     confidence = 60,
                     source = "KeywordDetector.strict",
                     metadata = mapOf("matches" to strictMatches.toString())
@@ -53,7 +53,7 @@ class KeywordDetector {
         if (moderateMatches >= minModerateMatches) {
             return listOf(
                 DetectionSignal(
-                    type = SignalType.JUDOL_KEYWORD,
+                    type = SignalType.RISKY_KEYWORD,
                     confidence = 30,
                     source = "KeywordDetector.moderate",
                     metadata = mapOf("matches" to moderateMatches.toString())

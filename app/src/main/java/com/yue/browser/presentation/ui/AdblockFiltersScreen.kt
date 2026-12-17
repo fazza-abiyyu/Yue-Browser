@@ -91,29 +91,70 @@ fun AdblockFiltersScreen(
                 .padding(paddingValues),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
-            // Filtering mode (remote policy profile)
-            item { SectionLabel(stringResource(R.string.adblock_profile_title)) }
+            // Anti-judol content scan
+            item { SectionLabel(stringResource(R.string.judol_section_title)) }
             item {
-                val profiles = listOf(
-                    "balanced" to R.string.adblock_profile_balanced,
-                    "aggressive" to R.string.adblock_profile_aggressive,
-                    "minimal" to R.string.adblock_profile_minimal,
-                    "anti-judol" to R.string.adblock_profile_anti_judol,
-                    "streaming" to R.string.adblock_profile_streaming,
-                )
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    profiles.forEach { (id, labelRes) ->
-                        val selected = settings.adblockProfile == id
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.setAdblockProfile(id) },
-                            label = { Text(stringResource(labelRes), fontSize = 12.sp) }
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.judol_content_scan_title),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = stringResource(R.string.judol_content_scan_subtitle),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.isJudolContentScanEnabled,
+                            onCheckedChange = { viewModel.setJudolContentScanEnabled(it) }
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.judol_auto_block_title),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = stringResource(R.string.judol_auto_block_subtitle),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.isJudolAutoBlockEnabled,
+                            onCheckedChange = { viewModel.setJudolAutoBlockEnabled(it) }
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.judol_report_sharing_title),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = stringResource(R.string.judol_report_sharing_subtitle),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.judolReportSharingEnabled,
+                            onCheckedChange = { viewModel.setJudolReportSharingEnabled(it) }
                         )
                     }
                 }

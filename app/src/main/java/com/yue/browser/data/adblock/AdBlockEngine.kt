@@ -32,9 +32,11 @@ import com.yue.browser.data.adblock.service.CosmeticService
 import com.yue.browser.data.adblock.service.RedirectService
 import com.yue.browser.data.adblock.service.YouTubeService
 import com.yue.browser.data.adblock.sync.FilterSyncEngine
+import com.yue.browser.BuildConfig
 import com.yue.browser.domain.model.BrowserSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -101,9 +103,6 @@ object AdBlockEngine {
     private val scope = CoroutineScope(Dispatchers.IO)
     @Volatile private var initialized = false
 
-    // Profiling
-    private var lastProfile: String = "balanced"
-
     // Hardcoded fallback ad domains — re-added after every hostBlocker.clearHosts()
     // so remote-rule reloads don't wipe the base layers (assets + GitHub loader).
     private val fallbackAdHosts = listOf(
@@ -144,8 +143,17 @@ object AdBlockEngine {
         "jovirecutoff.com", "vigorewisely.com", "trapcavein.com",
     )
 
-    // Sync cooldown — only sync when app opens and last sync was >6h ago
-    private val syncCooldownMs = 6 * 60 * 60 * 1000L // 6 hours
+    // Sync cooldown — only sync when app opens and last sync was >6h ago.
+    // Local-debug builds (base URL on an emulator/host loopback) shorten this
+    // to 10s so report upload + rule refresh can be exercised end-to-end
+    // without waiting; production stays at 6 hours.
+    private fun isLocalDebugBaseUrl(): Boolean {
+        val base = BuildConfig.ADBLOCK_BASE_URL
+        return base.contains("10.0.2.2") || base.contains("localhost") || base.contains("127.0.0.1")
+    }
+
+    private val syncCooldownMs: Long
+        get() = if (isLocalDebugBaseUrl()) 10_000L else 6 * 60 * 60 * 1000L
     private val prefs by lazy {
         getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -193,7 +201,19 @@ object AdBlockEngine {
         appContext = context.applicationContext
         store = StrategyStore(context)
         api = StrategyApi(context)
-        syncEngine = FilterSyncEngine(context, api, store)
+        syncEngine = FilterSyncEngine(
+            context = context,
+            api = api,
+            store = store,
+            judolReportQueue = JudolReportQueue(context.applicationContext),
+            isJudolReportSharingEnabled = { browserSettings?.judolReportSharingEnabled ?: true },
+            judolBlockedHosts = {
+                browserSettings?.customAdBlockFilters
+                    ?.map { it.trim().lowercase(Locale.US).removePrefix("www.").removePrefix("m.") }
+                    ?.toSet()
+                    .orEmpty()
+            },
+        )
         remoteLoader = com.yue.browser.data.adblock.remote.RemoteFilterLoader(context, hostBlocker)
 
         activePolicy = store.loadActivePolicy() ?: loadDefaultPolicy()
@@ -209,12 +229,9 @@ object AdBlockEngine {
             // Cache 24h — kalau masih fresh, tinggal load dari disk (0 network).
             remoteLoader.loadIfNeeded()
 
-            // Restore saved profile choice before any sync
-            browserSettings?.adblockProfile?.takeIf { it.isNotBlank() }?.let { lastProfile = it }
-
             if (shouldSyncOnOpen()) {
                 Log.d(TAG, "Last sync >6h ago, triggering sync on app open")
-                val result = syncEngine.sync(lastProfile)
+                val result = syncEngine.sync()
                 when (result) {
                     is FilterSyncEngine.SyncResult.Success -> {
                         activePolicy = result.policy
@@ -232,6 +249,25 @@ object AdBlockEngine {
             }
 
             Log.d(TAG, "AdBlockEngine initialized: hosts=${hostBlocker.size()}")
+        }
+
+        // Local-debug only: keep syncing every 10s while the process lives so
+        // queued judol reports flush and refreshed rules land immediately.
+        if (isLocalDebugBaseUrl()) {
+            scope.launch {
+                while (true) {
+                    delay(syncCooldownMs)
+                    if (shouldSyncOnOpen()) {
+                        val result = syncEngine.sync()
+                        if (result is FilterSyncEngine.SyncResult.Success) {
+                            activePolicy = result.policy
+                            loadLocalRules(context)
+                            markSyncedNow()
+                            Log.d(TAG, "Local-debug periodic sync completed")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -288,6 +324,10 @@ object AdBlockEngine {
 
     fun isJudolHost(context: Context, host: String): Boolean {
         return blockingService.isJudolHost(context, host)
+    }
+
+    fun isVerifiedJudolHost(context: Context, host: String): Boolean {
+        return blockingService.isVerifiedJudolHost(context, host)
     }
 
     fun isCustomFilterBlocked(host: String, settings: BrowserSettings?): Boolean {
@@ -422,16 +462,11 @@ object AdBlockEngine {
         return activePolicy?.policyVersion ?: 0
     }
 
-    fun getCurrentProfile(): String {
-        return activePolicy?.profile ?: "balanced"
-    }
-
     fun getActivePolicy(): AdBlockPolicy? = activePolicy
 
-    fun syncNow(profile: String = lastProfile, onComplete: (() -> Unit)? = null) {
-        lastProfile = profile
+    fun syncNow(onComplete: (() -> Unit)? = null) {
         scope.launch {
-            val result = syncEngine.sync(profile)
+            val result = syncEngine.sync()
             when (result) {
                 is FilterSyncEngine.SyncResult.Success -> {
                     activePolicy = result.policy
@@ -441,21 +476,6 @@ object AdBlockEngine {
                 else -> {}
             }
             onComplete?.invoke()
-        }
-    }
-
-    fun setProfile(profile: String) {
-        lastProfile = profile
-        scope.launch {
-            val result = syncEngine.sync(profile)
-            when (result) {
-                is FilterSyncEngine.SyncResult.Success -> {
-                    activePolicy = result.policy
-                    loadLocalRules(getApplicationContext())
-                    markSyncedNow()
-                }
-                else -> {}
-            }
         }
     }
 
@@ -523,7 +543,7 @@ object AdBlockEngine {
                 signalScores = mapOf(
                     "BLOCKED_AD_DOMAIN" to 100,
                     "SUSPICIOUS_REDIRECT" to 40,
-                    "JUDOL_KEYWORD" to 30,
+                    "RISKY_KEYWORD" to 30,
                     "SUSPICIOUS_POPUP" to 20,
                     "TRACKER_FOUND" to 30,
                     "MALVERTISING_DOMAIN" to 80,
@@ -539,6 +559,13 @@ object AdBlockEngine {
             // Load ad domains from curated list
             val adDomains = readAssetLines(context, "filters/ad_domains.txt")
             hostBlocker.addBlockedHosts(adDomains)
+
+            // Server-verified judol domains (synced copy preferred, asset fallback)
+            hostBlocker.addBlockedHosts(
+                com.yue.browser.data.adblock.RuleFiles.lines(
+                    context, "host_domains.txt", "filters/host_domains.txt",
+                ),
+            )
 
             // Parse easylist.txt for domain-blocking patterns (||domain.com^)
             val easylistDomains = parseHostPatternsFromList(context, "adblock/easylist.txt")
@@ -718,6 +745,14 @@ object AdBlockEngine {
             val adDomainsFile = File(rulesDir, "ad_domains.txt")
             if (adDomainsFile.exists()) {
                 val domains = adDomainsFile.readLines()
+                    .map { it.trim().lowercase(Locale.US) }
+                    .filter { it.isNotEmpty() && !it.startsWith("#") }
+                hostBlocker.addBlockedHosts(domains)
+            }
+
+            val judolDomainsFile = File(rulesDir, "host_domains.txt")
+            if (judolDomainsFile.exists()) {
+                val domains = judolDomainsFile.readLines()
                     .map { it.trim().lowercase(Locale.US) }
                     .filter { it.isNotEmpty() && !it.startsWith("#") }
                 hostBlocker.addBlockedHosts(domains)

@@ -673,7 +673,15 @@ class SystemWebChromeClient(
                 
                 btn.setOnClickListener {
                     isOrientationLocked = !isOrientationLocked
-                    settingsRepository.setVideoOrientationLocked(isOrientationLocked)
+                    // Simpan orientasi terakhir saat lock dinyalakan, supaya sesi
+                    // fullscreen berikutnya kembali ke mode terakhir itu
+                    // (bukan mengunci di mode device saat masuk fullscreen).
+                    val orientationAtLock = if (isOrientationLocked) {
+                        context.resources.configuration.orientation
+                    } else {
+                        0
+                    }
+                    settingsRepository.setVideoOrientationLocked(isOrientationLocked, orientationAtLock)
                     val act = findActivity(context)
                     if (act != null) {
                         if (isOrientationLocked) {
@@ -861,11 +869,28 @@ class SystemWebChromeClient(
                 )
                 
                 if (isOrientationLocked) {
-                    // Kunci di orientasi SAAT INI saat masuk fullscreen — sama seperti
-                    // tombol lock di dalam fullscreen. Dulu portrait dipaksa landscape,
-                    // sehingga video portrait hasil lock sesi landscape sebelumnya
-                    // malah menolak masuk fullscreen.
-                    activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                    // Kembali ke orientasi terakhir saat lock dinyalakan, bukan
+                    // mengunci di orientasi device saat masuk fullscreen (dulu
+                    // SCREEN_ORIENTATION_LOCKED selalu mengunci portrait bila
+                    // video dimulai dari mode portrait).
+                    val savedOrientation = settingsRepository.settingsFlow.value.videoLockedOrientation
+                    when (savedOrientation) {
+                        android.content.res.Configuration.ORIENTATION_LANDSCAPE ->
+                            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        android.content.res.Configuration.ORIENTATION_PORTRAIT ->
+                            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        else -> {
+                            // Belum pernah tercatat (lock dari versi lama):
+                            // kunci di orientasi sekarang dan ingat sebagai mode terakhir.
+                            val currentOrientation = context.resources.configuration.orientation
+                            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                            if (currentOrientation == android.content.res.Configuration.ORIENTATION_PORTRAIT ||
+                                currentOrientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                            ) {
+                                settingsRepository.setVideoOrientationLocked(true, currentOrientation)
+                            }
+                        }
+                    }
                 } else {
                     activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
                 }
@@ -932,10 +957,19 @@ class SystemWebChromeClient(
             // di query param, sering sebagai base64. Ambil tujuan aslinya supaya
             // popup yang sebenarnya mengarah ke link download/artikel tidak ikut
             // diblokir hanya karena host shortener-nya ada di daftar iklan.
+            // Param konteks OAuth/login — nilainya URL http tapi bukan target
+            // redirect; jangan pernah diekstrak sebagai tujuan popup
+            // (kasus: origin= di URL accounts.google.com GIS Blibli).
+            private val nonRedirectParams = setOf(
+                "origin", "referer", "referrer", "redirect_uri", "redirect_url",
+                "callback_uri", "callback_url", "return_url", "return_to"
+            )
+
             private fun decodeRedirectTarget(rawUrl: String): String? {
                 return try {
                     val uri = android.net.Uri.parse(rawUrl)
                     for (param in uri.queryParameterNames) {
+                        if (param.lowercase() in nonRedirectParams) continue
                         val value = uri.getQueryParameter(param) ?: continue
                         if (value.startsWith("http://") || value.startsWith("https://")) return value
                         if (value.length > 20 && value.length % 4 == 0 && value.matches(Regex("^[A-Za-z0-9+/=]+$"))) {
@@ -1030,7 +1064,11 @@ class SystemWebChromeClient(
                 val destIsRedirectChain = destUrl?.let { url ->
                     try {
                         val uri = android.net.Uri.parse(url)
-                        uri.queryParameterNames.any { param ->
+                        // Popup OAuth/login tidak pernah redirect chain shortener.
+                        if (AdBlockEngine.isOAuthOrLoginUrl(url, uri.host ?: "")) {
+                            false
+                        } else uri.queryParameterNames.any { param ->
+                            if (param.lowercase() in nonRedirectParams) return@any false
                             val value = uri.getQueryParameter(param) ?: ""
                             if (value.startsWith("http://") || value.startsWith("https://")) true
                             else if (value.length > 20 && value.length % 4 == 0 && value.matches(Regex("^[A-Za-z0-9+/=]+$"))) {
@@ -1051,6 +1089,7 @@ class SystemWebChromeClient(
                         try {
                             val uri = android.net.Uri.parse(url)
                             for (param in uri.queryParameterNames) {
+                                if (param.lowercase() in nonRedirectParams) continue
                                 val value = uri.getQueryParameter(param) ?: continue
                                 if (value.startsWith("http://") || value.startsWith("https://")) {
                                     return@let value

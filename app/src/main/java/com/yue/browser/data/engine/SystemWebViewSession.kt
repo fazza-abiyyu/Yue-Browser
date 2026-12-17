@@ -142,6 +142,25 @@ class SystemWebViewSession(
      */
     internal var errorPageLoadPending: Boolean = false
 
+    // Judol content scan: URL currently being scanned / already prompted in
+    // this session, so a page is scanned and prompted at most once per load.
+    @Volatile internal var judolScanInFlightUrl: String = ""
+    @Volatile internal var judolPromptedUrl: String = ""
+
+    /**
+     * True while our judol blocked page is showing. Unlike isShowingErrorPage
+     * this is never reset by generic load-finish bookkeeping, so the
+     * navigation guards cannot loop on the blocked page itself (its base URL
+     * is the blocked judol URL).
+     */
+    @Volatile internal var isShowingJudolBlockedPage: Boolean = false
+
+    /** Emits a pending judol prompt (null = clear) for the themed Compose modal. */
+    var judolPromptCallback: ((com.yue.browser.data.adblock.JudolPromptRequest?) -> Unit)? = null
+
+    /** Emits a pending external-app prompt (null = clear) for the themed Compose modal. */
+    var externalAppPromptCallback: ((ExternalAppPromptRequest?) -> Unit)? = null
+
     // Track ad redirect URLs to skip on back navigation
     private val skippedRedirectUrls = mutableSetOf<String>()
 
@@ -462,7 +481,23 @@ class SystemWebViewSession(
             // Cek berapa entry berturut-turut di belakang yang harus di-skip
             for (i in bfl.currentIndex - 1 downTo 0) {
                 val prevUrl = bfl.getItemAtIndex(i).url
-                if (shouldSkipOnBack(prevUrl)) {
+                // Also skip blocked judol entries while the blocked page is
+                // showing: the entries right before it are the blocked URLs
+                // themselves (possibly several different blocked hosts from
+                // speed-dial/banner flows in the same tab), so a plain
+                // goBack would land on one and immediately re-block
+                // (perceived as "back doesn't work").
+                val prevHost = hostOf(prevUrl)
+                val backSettings = settingsRepository.settingsFlow.value
+                val isBlockedEntry = isShowingJudolBlockedPage && prevHost.isNotBlank() && (
+                    AdBlockEngine.isVerifiedJudolHost(context, prevHost) ||
+                        backSettings.customAdBlockFilters.any {
+                            val ch = it.trim().lowercase()
+                                .removePrefix("www.").removePrefix("m.")
+                            prevHost == ch || prevHost.endsWith(".$ch")
+                        }
+                    )
+                if (isBlockedEntry || shouldSkipOnBack(prevUrl)) {
                     skipCount++
                     android.util.Log.d("SystemWebViewSession", "Will skip ad redirect on back (#$skipCount): $prevUrl")
                 } else {

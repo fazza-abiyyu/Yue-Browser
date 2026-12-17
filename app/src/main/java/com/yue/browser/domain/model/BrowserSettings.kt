@@ -21,9 +21,17 @@ data class BrowserSettings(
     val isJavaScriptEnabled: Boolean = true,
     val searchEngineUrl: String = "https://www.google.com/search?q=",
     val isAdBlockEnabled: Boolean = true,
-    val adblockProfile: String = "balanced", // balanced | aggressive | minimal | anti-judol | streaming
     val enabledAddons: Set<String> = emptySet(),
     val customAdBlockFilters: List<String> = emptyList(),
+    // Scan konten halaman untuk deteksi judol (prompt Blokir/Biarkan).
+    val isJudolContentScanEnabled: Boolean = true,
+    // Kirim domain yang user blokir dari prompt judol ke server untuk verifikasi.
+    val judolReportSharingEnabled: Boolean = true,
+    // Mode auto-block: domain judol hasil scan langsung diblokir tanpa prompt
+    // (tetap bisa di-unblock dari daftar filter di Adblock Filters).
+    val isJudolAutoBlockEnabled: Boolean = false,
+    // Keputusan "Biarkan" per host: host -> epoch millis masa berlaku.
+    val judolAllowedHosts: Map<String, Long> = emptyMap(),
     val speedDials: List<SpeedDialConfig> = listOf(
         SpeedDialConfig("Google", "https://www.google.com", "G", "EA4335"),
         SpeedDialConfig("YouTube", "https://www.youtube.com", "Y", "FF0000"),
@@ -53,6 +61,9 @@ data class BrowserSettings(
     val videoSpeedupRate: Float = 2.0f,
     val isAutoPipEnabled: Boolean = false,
     val isVideoOrientationLocked: Boolean = false,
+    // Orientasi terakhir saat lock dinyalakan (Configuration.ORIENTATION_*; 0 = belum pernah).
+    // Dipakai saat masuk fullscreen supaya lock kembali ke mode terakhir, bukan mode saat itu.
+    val videoLockedOrientation: Int = 0,
     val adblockWhitelistedDomains: Set<String> = emptySet(),
     val darkmodeWhitelistedDomains: Set<String> = emptySet(),
     val isDownloadMultiThread: Boolean = true,
@@ -79,6 +90,9 @@ data class BrowserSettings(
     val isFingerprintProtectionEnabled: Boolean = false,
     val isReferrerControlEnabled: Boolean = false,
     val isSafeBrowsingEnabled: Boolean = true,
-    val isBlockExternalAppRedirectsEnabled: Boolean = false,
+    // true = redirect OTOMATIS (tanpa ketukan user) ke aplikasi luar diblokir;
+    // tautan yang diketuk user sendiri (mis. tombol "balik ke aplikasi" saat
+    // login) tetap dibuka. Lihat SystemWebViewClient.interceptExternalScheme.
+    val isBlockExternalAppRedirectsEnabled: Boolean = true,
     val sitePermissions: Map<String, Map<String, Boolean>> = emptyMap()
 )

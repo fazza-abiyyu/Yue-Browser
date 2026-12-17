@@ -27,6 +27,20 @@ class TabRepositoryImpl(
     private val _groups = MutableStateFlow<Map<String, TabGroup>>(emptyMap())
     override val groupsFlow: StateFlow<Map<String, TabGroup>> = _groups.asStateFlow()
 
+    internal val _judolPrompt = MutableStateFlow<com.yue.browser.data.adblock.JudolPromptRequest?>(null)
+    override val judolPromptFlow: StateFlow<com.yue.browser.data.adblock.JudolPromptRequest?> = _judolPrompt.asStateFlow()
+
+    override fun setJudolPrompt(request: com.yue.browser.data.adblock.JudolPromptRequest?) {
+        _judolPrompt.value = request
+    }
+
+    internal val _externalAppPrompt = MutableStateFlow<com.yue.browser.data.engine.ExternalAppPromptRequest?>(null)
+    override val externalAppPromptFlow: StateFlow<com.yue.browser.data.engine.ExternalAppPromptRequest?> = _externalAppPrompt.asStateFlow()
+
+    override fun setExternalAppPrompt(request: com.yue.browser.data.engine.ExternalAppPromptRequest?) {
+        _externalAppPrompt.value = request
+    }
+
     internal var appContext: Context? = null
 
     @Volatile
@@ -302,6 +316,8 @@ class TabRepositoryImpl(
 
         // Bersihkan pending activation jika tab ditutup sebelum sempat diaktifkan
         pendingPopupActivation.remove(tabToClose.id)
+        if (_judolPrompt.value?.tabId == tabToClose.id) _judolPrompt.value = null
+        if (_externalAppPrompt.value?.tabId == tabToClose.id) _externalAppPrompt.value = null
 
         // Destroy session tab yang akan ditutup
         try {
@@ -425,6 +441,8 @@ class TabRepositoryImpl(
 
 
     override fun closeAllTabs(context: android.content.Context?) {
+        _judolPrompt.value = null
+        _externalAppPrompt.value = null
         val currentList = _tabs.value
         val oldActiveIndex = _activeTabIndex.value
         val normalTabs = currentList.filter { !it.isPrivate }

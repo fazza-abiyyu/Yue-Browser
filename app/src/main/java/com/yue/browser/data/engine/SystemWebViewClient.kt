@@ -5,9 +5,29 @@ import android.webkit.WebView
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.graphics.Bitmap
+import com.yue.browser.BuildConfig
+import com.yue.browser.R
 import com.yue.browser.data.adblock.AdBlockEngine
+import com.yue.browser.data.adblock.JudolContentScanner
+import com.yue.browser.data.adblock.JudolReportQueue
+import com.yue.browser.data.adblock.JudolVerdict
 import java.io.ByteArrayInputStream
 import java.util.Locale
+
+/**
+ * One pending external-app prompt, emitted by the WebView client and rendered
+ * as a themed Compose modal by the UI layer. The deep-link URL (which may
+ * carry a login token/code) is deliberately NOT part of this request: the UI
+ * only ever sees the resolved app label/package, and the URL is used only by
+ * [onConfirm] in this layer.
+ */
+data class ExternalAppPromptRequest(
+    val tabId: String,
+    val appLabel: String?,
+    val packageName: String?,
+    val onConfirm: () -> Unit,
+    val onCancel: () -> Unit,
+)
 
 class SystemWebViewClient(
     private val context: android.content.Context,
@@ -18,6 +38,9 @@ class SystemWebViewClient(
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    // Judol prompt rendering is owned by the Compose UI layer (themed modal);
+    // this client only emits JudolPromptRequest via session.judolPromptCallback.
+
     private val wechatHosts = listOf(
         "weixin.qq.com", "open.weixin.qq.com", "login.weixin.qq.com",
         "pay.weixin.qq.com", "mp.weixin.qq.com", "wx.qq.com",
@@ -25,29 +48,350 @@ class SystemWebViewClient(
         "wechat.com", "open.wechat.com"
     )
 
-    private fun handleNonAdNavigation(url: String): Boolean {
-        if (!url.startsWith("http://") && !url.startsWith("https://") && !url.startsWith("about:") && !url.startsWith("yue://")) {
-            val settings = settingsRepository.settingsFlow.value
-            if (settings.isBlockExternalAppRedirectsEnabled) {
-                android.util.Log.d("SystemWebViewClient", "Blocked non-ad app redirect to custom scheme: $url")
-                return true
+    // External-scheme (deep link) handling: callback login seperti
+    // `myapp://auth?token=...` / `intent://...` HARUS bisa balik ke app saat
+    // user sendiri yang menekan tombolnya ("kembali ke aplikasi"), tapi
+    // redirect otomatis dari iklan/script (tanpa gesture) harus diblokir
+    // saat "Block External App Redirects" aktif. Karena itu kebijakannya
+    // berbasis gesture, bukan blokir total.
+    private var lastGestureNavigationAt = 0L
+    private var lastTrustedGestureNavigationAt = 0L
+    private var lastExternalSchemeToastAt = 0L
+    private var externalPromptDialog: android.app.AlertDialog? = null
+    private var externalPromptOpened = false
+    private var externalPromptPending = false
+    private var lastDeclinedExternalUrl: String? = null
+    private var lastDeclinedExternalAt = 0L
+
+    private fun showExternalSchemeToast(resId: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastExternalSchemeToastAt < 3000) return
+        lastExternalSchemeToastAt = now
+        mainHandler.post {
+            android.widget.Toast.makeText(context, resId, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun findActivity(ctx: android.content.Context?): android.app.Activity? {
+        var c = ctx
+        while (c != null) {
+            if (c is android.app.Activity) return c
+            c = (c as? android.content.ContextWrapper)?.baseContext
+        }
+        return null
+    }
+
+    // Nama + package app tujuan untuk modal konfirmasi. URL aslinya (yang
+    // bisa membawa token/code) tidak pernah diteruskan ke UI — hanya hasil
+    // resolusi ini yang boleh tampil. (label, package) sama-sama null bila
+    // tidak ada app terpasang yang bisa di-resolve.
+    private fun resolveExternalAppInfo(url: String): Pair<String?, String?> {
+        try {
+            val intent = if (url.startsWith("intent:")) {
+                android.content.Intent.parseUri(url, android.content.Intent.URI_INTENT_SCHEME)
+            } else {
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
             }
-            try {
-                val intent = android.content.Intent.parseUri(url, android.content.Intent.URI_INTENT_SCHEME)
-                intent.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
-                intent.component = null
-                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                try {
-                    context.startActivity(intent)
-                } catch (e: android.content.ActivityNotFoundException) {
-                    android.util.Log.d("SystemWebViewClient", "No activity for intent: $url")
+            @Suppress("DEPRECATION")
+            val resolved = context.packageManager.resolveActivity(intent, 0)
+            if (resolved != null) {
+                val label = resolved.loadLabel(context.packageManager)?.toString()
+                val pkg = resolved.activityInfo?.packageName
+                if (!label.isNullOrBlank() || !pkg.isNullOrBlank()) {
+                    return (label?.takeIf { it.isNotBlank() } to pkg?.takeIf { it.isNotBlank() })
                 }
-            } catch (e: Exception) {
-                android.util.Log.d("SystemWebViewClient", "Failed to parse/start intent URI: $url")
             }
+            val pkg = intent.`package`
+            if (!pkg.isNullOrBlank()) {
+                val info = context.packageManager.getApplicationInfo(pkg, 0)
+                val pkgLabel = info.loadLabel(context.packageManager).toString()
+                return (pkgLabel.takeIf { it.isNotBlank() } ?: pkg) to pkg
+            }
+        } catch (_: Exception) {
+            // tidak ter-resolve: UI menampilkan label generik dari string resource
+        }
+        return null to null
+    }
+
+    // Tap yang ambigu — bukan keran anchor asli (fake button iklan: div/overlay
+    // `onclick`, tombol berscript, atau redirect JS yang menumpang tap) — tidak
+    // diloloskan diam-diam dan tidak diblokir mentah-mentah: user yang memutuskan
+    // dengan melihat nama app tujuannya. URL asli (termasuk token) baru dipakai
+    // kalau user menekan "Buka"; batal = navigasi tetap consumed, token tidak bocor.
+    private fun promptExternalScheme(url: String, view: WebView?): Boolean {
+        if (externalPromptDialog?.isShowing == true) return true
+        // URL yang baru saja ditolak user tidak ditanya ulang selama 30 detik —
+        // halaman fake-button yang mengulang redirect-nya tidak bisa spam dialog.
+        if (url == lastDeclinedExternalUrl &&
+            System.currentTimeMillis() - lastDeclinedExternalAt < 30_000
+        ) {
+            showExternalSchemeToast(com.yue.browser.R.string.external_app_redirect_blocked)
             return true
         }
-        return false
+        // Jalur utama: modal Compose bertema (light/dark + i18n) lewat session
+        // callback — pola yang sama dengan judol prompt. Request-nya tidak
+        // membawa URL/token sama sekali, hanya nama + package app tujuan.
+        val composeCallback = session.externalAppPromptCallback
+        if (composeCallback != null) {
+            if (externalPromptPending) return true
+            externalPromptPending = true
+            val (appLabel, packageName) = resolveExternalAppInfo(url)
+            composeCallback(
+                ExternalAppPromptRequest(
+                    tabId = session.id,
+                    appLabel = appLabel,
+                    packageName = packageName,
+                    onConfirm = {
+                        externalPromptPending = false
+                        launchExternalScheme(url, view)
+                    },
+                    onCancel = {
+                        externalPromptPending = false
+                        lastDeclinedExternalUrl = url
+                        lastDeclinedExternalAt = System.currentTimeMillis()
+                    }
+                )
+            )
+            return true
+        }
+
+        // Fallback native dialog bila callback UI tidak terpasang (session di
+        // luar jalur repository). Pesannya hanya nama app — tidak ada URL.
+        val activity = findActivity(view?.context ?: context)
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            // Tidak ada Activity untuk dialog — lebih aman diblokir + diberi tahu
+            // daripada diloloskan diam-diam.
+            android.util.Log.d("SystemWebViewClient", "No activity for external prompt, blocked: $url")
+            showExternalSchemeToast(com.yue.browser.R.string.external_app_redirect_blocked)
+            return true
+        }
+        externalPromptOpened = false
+        val dialog = android.app.AlertDialog.Builder(activity)
+            .setTitle(com.yue.browser.R.string.external_app_prompt_title)
+            .setMessage(activity.getString(com.yue.browser.R.string.external_app_prompt_message, resolveExternalAppInfo(url).first ?: activity.getString(com.yue.browser.R.string.external_app_prompt_unknown)))
+            .setPositiveButton(com.yue.browser.R.string.external_app_prompt_open) { _, _ ->
+                externalPromptOpened = true
+                launchExternalScheme(url, view)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        externalPromptDialog = dialog
+        dialog.setOnDismissListener {
+            if (externalPromptDialog === dialog) externalPromptDialog = null
+            if (!externalPromptOpened) {
+                lastDeclinedExternalUrl = url
+                lastDeclinedExternalAt = System.currentTimeMillis()
+            }
+        }
+        dialog.show()
+        return true
+    }
+
+    // Callback login punya bentuk khas: segmen path auth/callback/login/oauth,
+    // host auth/login, atau param code/token di halaman login. Deep link biasa
+    // (Shopee/Lazada/Play Store/dll.) tidak punya ciri ini — makanya mereka
+    // tidak boleh lolos silent hanya karena ditap, itu yang bikin tap tidak
+    // sengaja langsung membuka app tujuan.
+    private fun isAuthCallbackDestination(url: String, currentPageLogin: Boolean): Boolean {
+        try {
+            val uri = android.net.Uri.parse(url)
+            var scheme = uri.scheme?.lowercase(Locale.US) ?: ""
+            var host = uri.host?.lowercase(Locale.US) ?: ""
+            var path = (uri.path ?: "").lowercase(Locale.US)
+            var paramNames = uri.queryParameterNames.map { it.lowercase(Locale.US) }.toSet()
+            if (scheme == "intent") {
+                val data = android.content.Intent.parseUri(url, android.content.Intent.URI_INTENT_SCHEME).data
+                if (data != null) {
+                    scheme = data.scheme?.lowercase(Locale.US) ?: scheme
+                    host = data.host?.lowercase(Locale.US) ?: host
+                    path = (data.path ?: "").lowercase(Locale.US)
+                    paramNames = paramNames + data.queryParameterNames.map { it.lowercase(Locale.US) }
+                }
+            }
+            val segments = path.split('/').filter { it.isNotEmpty() }
+            val coreAuthSegments = setOf(
+                "auth", "authenticate", "authentication", "callback", "login", "log-in",
+                "signin", "sign-in", "oauth", "oauth2", "sso", "authorize"
+            )
+            if (segments.any { it in coreAuthSegments }) return true
+            if (host.contains("auth") || host.contains("login") || host.contains("callback") ||
+                host.contains("sso") || scheme.contains("auth") || scheme.contains("login")
+            ) return true
+            val authParams = setOf(
+                "code", "access_token", "auth_token", "authtoken", "id_token", "ticket",
+                "token", "sso_token", "login_token", "session_token", "auth"
+            )
+            val hasAuthParam = paramNames.any { it in authParams }
+            if (hasAuthParam && segments.any { it == "redirect" || it == "return" || it == "verify" || it == "done" || it == "complete" }) return true
+            if (hasAuthParam && currentPageLogin) return true
+            // Pasangan code+state adalah tanda tangan OAuth yang khas.
+            if (paramNames.contains("code") && paramNames.contains("state")) return true
+            return false
+        } catch (_: Exception) {
+            return false
+        }
+    }
+
+    private fun launchExternalScheme(url: String, view: WebView?): Boolean {
+        val baseIntent = try {
+            if (url.startsWith("intent:")) {
+                android.content.Intent.parseUri(url, android.content.Intent.URI_INTENT_SCHEME)
+            } else {
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            }
+        } catch (e: Exception) {
+            android.util.Log.d("SystemWebViewClient", "Failed to parse external URI: $url", e)
+            null
+        }
+        if (baseIntent == null) {
+            showExternalSchemeToast(com.yue.browser.R.string.external_app_not_found)
+            return true
+        }
+        // Konvensi Chrome untuk intent://: kalau app tujuan tidak terpasang,
+        // muat S.browser_fallback_url di WebView alih-alih diam saja.
+        val fallbackUrl = baseIntent.getStringExtra("browser_fallback_url")
+        baseIntent.component = null
+        if (baseIntent.action.isNullOrBlank()) {
+            baseIntent.action = android.content.Intent.ACTION_VIEW
+        }
+        baseIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        fun attempt(withBrowsable: Boolean): Boolean {
+            val attemptIntent = android.content.Intent(baseIntent)
+            if (withBrowsable) {
+                attemptIntent.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+            } else {
+                // Deep link aplikasi tidak selalu mendeklarasikan BROWSABLE
+                // (mis. activity callback auth internal) — intent berkategori
+                // BROWSABLE akan gagal resolve untuk mereka, jadi coba lagi polos.
+                attemptIntent.removeCategory(android.content.Intent.CATEGORY_BROWSABLE)
+            }
+            return try {
+                context.startActivity(attemptIntent)
+                true
+            } catch (e: android.content.ActivityNotFoundException) {
+                false
+            } catch (e: Exception) {
+                android.util.Log.d("SystemWebViewClient", "Failed to start external intent for: $url", e)
+                false
+            }
+        }
+
+        if (attempt(true) || attempt(false)) return true
+
+        if (!fallbackUrl.isNullOrBlank() &&
+            (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))
+        ) {
+            android.util.Log.d("SystemWebViewClient", "No app for external link, loading browser_fallback_url: $fallbackUrl")
+            view?.post { view.loadUrl(fallbackUrl) }
+        } else {
+            android.util.Log.d("SystemWebViewClient", "No activity for external link: $url")
+            showExternalSchemeToast(com.yue.browser.R.string.external_app_not_found)
+        }
+        return true
+    }
+
+    /**
+     * Return true kalau navigasi ini ditangani/dikonsumsi di sini.
+     * Scheme web (http/https/about/yue) dan blob:/data: dibiarkan ke WebView
+     * (return false) — blob: ditangani DownloadListener, bukan intent.
+     */
+    private fun interceptExternalScheme(
+        url: String,
+        hasGesture: Boolean,
+        isForMainFrame: Boolean,
+        view: WebView?,
+        hitTestResult: WebView.HitTestResult?
+    ): Boolean {
+        if (url.startsWith("http://") || url.startsWith("https://") ||
+            url.startsWith("about:") || url.startsWith("yue://") ||
+            url.startsWith("blob:") || url.startsWith("data:")
+        ) {
+            return false
+        }
+        // App hanya boleh dibuka dari frame utama. Iframe iklan adalah jalur
+        // hijack klasik ("lanjutkan di aplikasi") — tidak pernah sah untuk
+        // callback login, yang selalu top-level.
+        if (!isForMainFrame) {
+            android.util.Log.d("SystemWebViewClient", "Blocked external scheme from subframe: $url")
+            return true
+        }
+        val settings = settingsRepository.settingsFlow.value
+        if (!settings.isBlockExternalAppRedirectsEnabled) {
+            return launchExternalScheme(url, view)
+        }
+
+        val now = System.currentTimeMillis()
+
+        // Gesture saja TIDAK cukup: fake button iklan (overlay Play/Download
+        // palsu, div `onclick`, click-anywhere hijack) juga ditap user sehingga
+        // hasGesture-nya true. Yang benar-benar "user menekan link ini" hanya
+        // tap pada anchor asli yang href-nya sama persis dengan URL tujuan —
+        // sinyal yang sama dengan isRealLink di RedirectService.
+        val isAnchorTap = hasGesture && hitTestResult != null &&
+            (hitTestResult.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                hitTestResult.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+            hitTestResult.extra == url
+
+        // Anchor sekalipun tidak dipercaya kalau halamannya sendiri sudah
+        // terverdict iklan/judol/shortener oleh adblock — di situlah fake
+        // button "dual directed" tinggal (tampilannya aplikasi, href-nya iklan).
+        val currentUrl = view?.url ?: session.url
+        val currentPageBlocked = currentUrl.startsWith("http") &&
+            AdBlockEngine.isUrlRedirectingToBlocked(context, currentUrl, settings)
+
+        // Rantai redirect server (302) dari tap anchor terpercaya / halaman
+        // login: hop terakhir kehilangan flag gesture-nya, jadi window
+        // transient dari gesture terpercaya itulah yang diloloskan.
+        val trustedChain = !hasGesture && now - lastTrustedGestureNavigationAt < 10_000
+
+        // Lolos DIAM-DIAM hanya untuk callback login — satu-satunya deep link
+        // yang memang harus balik ke app tanpa friksi. Anchor tap biasa ke
+        // Shopee/Lazada/Play Store/facebook adalah penyebab "tidak sengaja
+        // kebuka app-nya": bentuknya anchor asli, tapi bukan auth, jadi
+        // mereka jatuh ke dialog konfirmasi di bawah. Skema utilitas sistem
+        // (tel:, mailto:, geo:) tetap silent karena memang aksi sistem yang
+        // dituju tap itu, bukan promosi app.
+        val currentPageLogin = currentUrl.startsWith("http") &&
+            AdBlockEngine.isOAuthOrLoginUrl(
+                currentUrl,
+                try { android.net.Uri.parse(currentUrl).host ?: "" } catch (_: Exception) { "" }
+            )
+        val isAuthCallback = isAuthCallbackDestination(url, currentPageLogin)
+        val schemeOnly = try { android.net.Uri.parse(url).scheme?.lowercase(Locale.US) ?: "" } catch (_: Exception) { "" }
+        val isUtilityScheme = schemeOnly in setOf("tel", "sms", "smsto", "mailto", "geo")
+
+        // Callback auth yang berasal dari halaman login sendiri juga silent:
+        // setelah login provider selesai (Google/Facebook/dll.), halaman
+        // hasil login me-redirect via JS ke scheme aplikasi (mis.
+        // `…://loginResult?token=…`) — bukan tap, bukan anchor, dan bisa
+        // belasan detik setelah consent, jadi window gesture tidak menolong.
+        // Kombinasi "destination berbentuk auth + halaman asal adalah halaman
+        // login" adalah sinyal yang cukup; app-link biasa dari halaman login
+        // tetap tidak lolos karena destination-nya bukan auth.
+        if (!currentPageBlocked &&
+            ((isUtilityScheme && isAnchorTap) ||
+                (isAuthCallback && (isAnchorTap || trustedChain || currentPageLogin)))
+        ) {
+            return launchExternalScheme(url, view)
+        }
+
+        // Ada tap (langsung atau baru saja), tapi bukan callback login
+        // terpercaya: fake button berscript, tombol JS, redirect JS yang
+        // menumpang tap, anchor di halaman terblokir, atau deep link aplikasi
+        // biasa (Shopee/Lazada/Play Store) yang diketuk tidak sengaja.
+        // Minta konfirmasi user — nama app tujuan ditampilkan supaya
+        // penyamaran dan tujuan sebenarnya terlihat sebelum app kebuka.
+        val userTappedRecently = hasGesture || now - lastGestureNavigationAt < 10_000
+        if (userTappedRecently) {
+            android.util.Log.d("SystemWebViewClient", "Prompting for ambiguous external scheme tap: $url anchorTap=$isAnchorTap currentPageBlocked=$currentPageBlocked")
+            return promptExternalScheme(url, view)
+        }
+
+        // Murni otomatis tanpa tap sama sekali: blokir.
+        android.util.Log.d("SystemWebViewClient", "Blocked automatic external app redirect: $url")
+        showExternalSchemeToast(com.yue.browser.R.string.external_app_redirect_blocked)
+        return true
     }
 
     // Whitelist for static content CDNs used by legitimate streaming sites.
@@ -443,7 +787,18 @@ class SystemWebViewClient(
                 return fragment
             }
             val paramNames = uri.queryParameterNames
+            // Param konteks OAuth/login nilainya URL http tapi BUKAN target
+            // redirect shortener. Menganggapnya target membuat popup login
+            // (Google GIS/Facebook) loop: popup di-load ke origin-nya sendiri
+            // berulang-ulang dan tidak pernah sampai ke halaman auth
+            // (kasus nyata: origin=https://account.bliblitiket.com di URL
+            // accounts.google.com/o/oauth2/…).
+            val nonRedirectParams = setOf(
+                "origin", "referer", "referrer", "redirect_uri", "redirect_url",
+                "callback_uri", "callback_url", "return_url", "return_to"
+            )
             for (param in paramNames) {
+                if (param.lowercase(Locale.US) in nonRedirectParams) continue
                 val value = uri.getQueryParameter(param) ?: continue
                 if (value.startsWith("http://") || value.startsWith("https://")) {
                     return value
@@ -466,8 +821,93 @@ class SystemWebViewClient(
         try {
             val newUrl = request?.url?.toString() ?: return false
             android.util.Log.d("SystemWebViewClient", "shouldOverrideUrlLoading url=$newUrl isForMainFrame=${request.isForMainFrame} openerHost=${session.openerHost}")
+            if (request.isForMainFrame && request.hasGesture()) {
+                val now = System.currentTimeMillis()
+                lastGestureNavigationAt = now
+                // Rantai terpercaya (buat hop redirect callback OAuth yang
+                // kehilangan gesture) hanya disemai dari tap anchor asli ke
+                // URL yang tidak terblokir, dari submit di halaman login/OAuth,
+                // atau diperpanjang oleh navigasi gesture dalam window yang
+                // masih berjalan. Tap fake button (bukan anchor / halaman
+                // terblokir) hanya mengisi lastGestureNavigationAt — efeknya
+                // deep link sesudahnya wajib konfirmasi dialog, bukan lolos.
+                val settingsNow = settingsRepository.settingsFlow.value
+                val hit = view?.hitTestResult
+                val isAnchorTap = hit != null &&
+                    (hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                        hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                    hit.extra == newUrl
+                val currentUrlForTrust = view?.url ?: session.url
+                val fromLoginPage = currentUrlForTrust.startsWith("http") &&
+                    AdBlockEngine.isOAuthOrLoginUrl(
+                        currentUrlForTrust,
+                        try { android.net.Uri.parse(currentUrlForTrust).host ?: "" } catch (_: Exception) { "" }
+                    )
+                val targetBlocked = newUrl.startsWith("http") &&
+                    AdBlockEngine.isUrlRedirectingToBlocked(context, newUrl, settingsNow)
+                val inTrustedWindow = now - lastTrustedGestureNavigationAt < 10_000
+                if (!targetBlocked && (isAnchorTap || fromLoginPage || inTrustedWindow)) {
+                    lastTrustedGestureNavigationAt = now
+                }
+            }
+            // Rantai login (provider auth -> halaman callback situs -> scheme
+            // aplikasi) berjalan tanpa gesture di sebagian besar hop-nya,
+            // dan klik ikon provider sering cuma window.open — tidak ada
+            // navigasi main-frame ber-gesture di tab opener untuk men-seed
+            // window di atas. Refresh timestamp terpercaya setiap navigasi
+            // yang masih berada di dalam alur login/OAuth, ber-gesture atau
+            // tidak, supaya hop scheme terakhirnya tetap terbaca sebagai
+            // kelanjutan login yang sama (kasus: Blibli `loginResult`).
+            if (request.isForMainFrame && newUrl.startsWith("http")) {
+                val currentForLoginChain = view?.url ?: session.url
+                val loginHostNow = try { android.net.Uri.parse(currentForLoginChain).host ?: "" } catch (_: Exception) { "" }
+                val inLoginChain =
+                    AdBlockEngine.isOAuthOrLoginUrl(newUrl, request.url.host ?: "") ||
+                        (currentForLoginChain.startsWith("http") &&
+                            AdBlockEngine.isOAuthOrLoginUrl(currentForLoginChain, loginHostNow))
+                if (inLoginChain) {
+                    lastTrustedGestureNavigationAt = System.currentTimeMillis()
+                }
+            }
             if (session.elementPickerCallback != null) {
                 android.util.Log.d("SystemWebViewClient", "Blocked navigation because element picker is active: $newUrl")
+                return true
+            }
+
+            // Blocked-page primary button: back to the previous web page.
+            // Popup/banner tabs (openerHost set) close back to their opener
+            // tab; same-tab navigations use history back.
+            if (newUrl.startsWith("yue://blocked-back")) {
+                session.isShowingJudolBlockedPage = false
+                if (!session.openerHost.isNullOrEmpty()) {
+                    session.requestCloseCallback?.invoke()
+                } else if (view != null) {
+                    // Same-tab flow (e.g. from a speed-dial tile): the entry
+                    // right before this blocked page is the blocked URL
+                    // itself, so a plain goBack would re-landing on it and
+                    // re-block instantly. Jump straight to the first entry
+                    // behind it that is neither a blocked judol host nor an
+                    // ad-redirect entry (the previous real web page).
+                    val bfl = view.copyBackForwardList()
+                    var targetIndex = -1
+                    val freshSettings = settingsRepository.settingsFlow.value
+                    for (i in bfl.currentIndex - 1 downTo 0) {
+                        val entryUrl = bfl.getItemAtIndex(i).url ?: continue
+                        // Skip every blocked judol entry (same host or any other
+                        // blocked host accumulated in this tab's history), not
+                        // just the current one — otherwise Back lands on the
+                        // previous blocked entry and re-blocks instantly.
+                        if (blockedJudolCleanHost(entryUrl, freshSettings) != null) continue
+                        if (session.shouldSkipOnBack(entryUrl)) continue
+                        targetIndex = i
+                        break
+                    }
+                    if (targetIndex >= 0 && targetIndex != bfl.currentIndex) {
+                        view.goBackOrForward(targetIndex - bfl.currentIndex)
+                    } else {
+                        view.loadUrl("about:blank")
+                    }
+                }
                 return true
             }
 
@@ -496,7 +936,7 @@ class SystemWebViewClient(
             val isAdblockActive = settings.isAdBlockEnabled || settings.enabledAddons.contains("ublock")
 
             if (!isAdblockActive) {
-                return handleNonAdNavigation(newUrl)
+                return interceptExternalScheme(newUrl, request.hasGesture(), request.isForMainFrame, view, view?.hitTestResult)
             }
 
             // Mencegah loop reload tak terbatas: jika request ini di-trigger oleh loadUrl()
@@ -518,7 +958,26 @@ class SystemWebViewClient(
             // berlaku untuk popup, jadi navigasi di tab yang sama tetap menampilkan
             // waiting page.
             val isPopup = !session.openerHost.isNullOrEmpty()
-            val extractedTarget = extractRedirectTarget(newUrl)
+            // Navigasi auth (OAuth/login provider) tidak pernah diperlakukan
+            // sebagai redirect chain shortener — URL-nya memang berisi
+            // redirect_uri/origin sendiri dan popup-nya harus load apa adanya.
+            val isAuthNavigation = AdBlockEngine.isOAuthOrLoginUrl(newUrl, host)
+            val extractedTarget = if (isAuthNavigation) {
+                null
+            } else {
+                extractRedirectTarget(newUrl)?.takeUnless { target ->
+                    // Target yang cuma homepage polos milik opener adalah
+                    // artefak param origin, bukan destinasi — memuatnya ke
+                    // popup hanya mengulang loop yang sama.
+                    try {
+                        val targetUri = android.net.Uri.parse(target)
+                        val targetHost = targetUri.host ?: ""
+                        isPopup && targetHost.equals(session.openerHost, ignoreCase = true) &&
+                            (targetUri.path.isNullOrBlank() || targetUri.path == "/") &&
+                            targetUri.query.isNullOrBlank()
+                    } catch (_: Exception) { false }
+                }
+            }
             if (extractedTarget != null && extractedTarget != newUrl &&
                 (isPopup || AdBlockEngine.isUrlRedirectingToBlocked(context, newUrl, settings))) {
                 session.isInRedirectChain = true
@@ -639,34 +1098,12 @@ class SystemWebViewClient(
             )
 
             if (!newUrl.startsWith("http://") && !newUrl.startsWith("https://") && !newUrl.startsWith("about:") && !newUrl.startsWith("yue://")) {
-                // blob:/data: bukan skema aplikasi — jangan coba parse sebagai Intent
-                // (selalu "No activity for intent" lalu tab jadi kosong). Biarkan WebView
-                // memprosesnya: untuk blob: DownloadListener akan terpicu dan
-                // BlobDownloadHelper yang menangani unduhannya.
-                if (newUrl.startsWith("blob:") || newUrl.startsWith("data:")) {
-                    android.util.Log.d("SystemWebViewClient", "Let WebView handle in-page scheme: $newUrl")
-                    return false
-                }
-                if (settings.isBlockExternalAppRedirectsEnabled) {
-                    android.util.Log.d("SystemWebViewClient", "Blocked app redirect to custom scheme: $newUrl")
-                    return true
-                }
-                try {
-                    val intent = android.content.Intent.parseUri(newUrl, android.content.Intent.URI_INTENT_SCHEME)
-                    intent.addCategory(android.content.Intent.CATEGORY_BROWSABLE)
-                    intent.component = null
-                    // ApplicationContext requires FLAG_ACTIVITY_NEW_TASK to start activities
-                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    try {
-                        context.startActivity(intent)
-                    } catch (e: android.content.ActivityNotFoundException) {
-                        // No app installed to handle this scheme — silently ignore
-                        android.util.Log.d("SystemWebViewClient", "No activity for intent: $newUrl")
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.d("SystemWebViewClient", "Failed to parse/start intent URI: $newUrl")
-                }
-                return true
+                // blob:/data: dikembalikan false oleh interceptExternalScheme
+                // (bukan skema aplikasi — jangan coba parse sebagai Intent,
+                // selalu "No activity for intent" lalu tab jadi kosong;
+                // untuk blob: DownloadListener / BlobDownloadHelper yang
+                // menangani unduhannya).
+                return interceptExternalScheme(newUrl, request.hasGesture(), request.isForMainFrame, view, view?.hitTestResult)
             }
 
             if (isBlockedThirdParty) {
@@ -986,6 +1423,18 @@ class SystemWebViewClient(
                             return createEmptyBlockedResponse(urlStr, request)
                         }
                     }
+                    // Blocked-domain main frames are the exception to the
+                    // "never block main frame" rule below: user-blocked and
+                    // known judol domains must not be enterable via reload,
+                    // history, or a fresh navigation either.
+                    val blockedHost = blockedJudolCleanHost(urlStr, mainFrameSettings)
+                    if (blockedHost != null && !session.isShowingJudolBlockedPage) {
+                        android.util.Log.d("SystemWebViewClient", "Blocking main-frame navigation to blocked judol domain: $blockedHost")
+                        view?.let { v ->
+                            mainHandler.post { showJudolBlockedPage(v, urlStr, blockedHost) }
+                        }
+                        return createEmptyBlockedResponse(urlStr, request)
+                    }
                     // DO NOT block main frame based on redirect detection.
                     // Allow navigation to proceed, block sub-resources below.
                 }
@@ -1253,6 +1702,7 @@ class SystemWebViewClient(
             if (!isErrorPageStart) {
                 session.hasReceivedErrorForCurrentLoad = false
                 session.isShowingErrorPage = false
+                session.isShowingJudolBlockedPage = false
                 session.lastAutoRetryUrl = ""
                 session.lastHttpErrorUrl = ""
             }
@@ -1266,6 +1716,21 @@ class SystemWebViewClient(
             // Clean up element picker on any page navigation — the JS context is gone
             if (session.elementPickerCallback != null) {
                 session.stopElementPickerHelper(notifyClosed = true)
+            }
+            session.judolPromptCallback?.invoke(null)
+            session.externalAppPromptCallback?.invoke(null)
+            externalPromptPending = false
+            // Blocked-domain guard for reload/history/cache navigations: these
+            // may restore the page without a fresh main-frame network block.
+            // Skip for our own blocked/error page loads (data: with judol base URL).
+            if (!isErrorPageStart && view != null && !session.isShowingJudolBlockedPage) {
+                val blockedHost = blockedJudolCleanHost(u ?: "", settingsRepository.settingsFlow.value)
+                if (blockedHost != null) {
+                    android.util.Log.d("SystemWebViewClient", "Blocking navigation to blocked judol domain: $blockedHost (${u ?: ""})")
+                    view.stopLoading()
+                    showJudolBlockedPage(view, u ?: "", blockedHost)
+                    return
+                }
             }
             val newUrl = u ?: ""
             android.util.Log.d("SystemWebViewClient", "onPageStarted url=$newUrl openerHost=${session.openerHost} isScriptPopup=${session.isScriptPopup}")
@@ -1445,6 +1910,21 @@ class SystemWebViewClient(
             }
             val normalizedUrl = normalizeNavUrl(newUrl)
             session.url = normalizedUrl
+            // Back-forward-cache / state restores may not re-run onPageStarted
+            // through the network; enforce the domain block here too.
+            if (!session.isShowingErrorPage && !session.isShowingJudolBlockedPage &&
+                !newUrl.startsWith("data:") && view != null
+            ) {
+                val blockedHost = blockedJudolCleanHost(
+                    normalizedUrl,
+                    settingsRepository.settingsFlow.value,
+                )
+                if (blockedHost != null) {
+                    android.util.Log.d("SystemWebViewClient", "Blocking finished load of blocked judol domain: $blockedHost")
+                    showJudolBlockedPage(view, normalizedUrl, blockedHost)
+                    return
+                }
+            }
             session.progress = 100
             if (!session.hasReceivedErrorForCurrentLoad && normalizedUrl != "yue://newtab" && !normalizedUrl.startsWith("data:")) {
                 session.isShowingErrorPage = false
@@ -1470,6 +1950,7 @@ class SystemWebViewClient(
             view?.post {
                 try {
                     if (session.isDestroyed) return@post
+                    scheduleJudolContentScan(view, newUrl)
                     val currentSettings = settingsRepository.settingsFlow.value
                     AdBlockEngine.injectYouTubeAdBlock(view, u)
                     
@@ -1665,6 +2146,10 @@ class SystemWebViewClient(
                 android.util.Log.w("SystemWebViewClient", "onReceivedError while already showing error page, ignoring to prevent cycle: $failingUrl")
                 return
             }
+            if (session.isShowingJudolBlockedPage) {
+                android.util.Log.d("SystemWebViewClient", "onReceivedError ignored while showing judol blocked page: $failingUrl")
+                return
+            }
 
             // Non-retryable errors: auto-retry won't help, so skip auto-retry entirely
             // and just show the error page once.
@@ -1799,6 +2284,9 @@ class SystemWebViewClient(
             val failingUrl = request?.url?.toString() ?: view?.url ?: ""
             val statusCode = errorResponse?.statusCode ?: 0
             android.util.Log.w("SystemWebViewClient", "HTTP error $statusCode loading $failingUrl")
+            // Our own blocked-domain response (403) must not feed the
+            // auto-retry machinery in onReceivedError.
+            if (session.isShowingJudolBlockedPage) return
 
             // Cloudflare managed challenge: the 403 response body IS the challenge page.
             // Its JS must run untouched to mint cf_clearance. Flag it so onReceivedError
@@ -1821,5 +2309,285 @@ class SystemWebViewClient(
         } catch (e: Exception) {
             android.util.Log.e("SystemWebViewClient", "Error in onReceivedHttpError", e)
         }
+    }
+
+    // ========================================================================
+    // Judol content scan (second layer behind hostname detection)
+    // ========================================================================
+
+    private fun scheduleJudolContentScan(view: WebView, url: String) {
+        try {
+            val settings = settingsRepository.settingsFlow.value
+            if (!settings.isJudolContentScanEnabled) return
+            if (!AdBlockEngine.isAdblockActive(settings)) return
+            if (isPrivate || session.isPrivate || session.isShowingErrorPage) return
+            if (session.isCloudflareChallengeActive) return
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return
+
+            val host = try {
+                android.net.Uri.parse(url).host?.lowercase(Locale.US) ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+            if (host.isBlank()) return
+            val cleanHost = JudolContentScanner.normalizeHost(host)
+            if (JudolContentScanner.isSafeHost(cleanHost)) return
+
+            val now = System.currentTimeMillis()
+            if ((settings.judolAllowedHosts[cleanHost] ?: 0L) > now) return
+            val isWhitelisted = settings.adblockWhitelistedDomains.any {
+                cleanHost == it || cleanHost.endsWith(".$it")
+            } || AdBlockEngine.whitelistHosts.any {
+                cleanHost == it || cleanHost.endsWith(".$it")
+            }
+            if (isWhitelisted) return
+            // Already-known judol/blocked hosts are handled pre-load; no prompt needed.
+            if (AdBlockEngine.isJudolHost(context, host) ||
+                AdBlockEngine.isHostBlocked(context, host, settings)
+            ) {
+                return
+            }
+
+            if (session.judolScanInFlightUrl == url || session.judolPromptedUrl == url) return
+            session.judolScanInFlightUrl = url
+
+            fun isStillOnHost(): Boolean {
+                val currentHost = try {
+                    android.net.Uri.parse(view.url ?: "").host ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                return JudolContentScanner.normalizeHost(currentHost) == cleanHost
+            }
+
+            fun evaluateOnce(attempt: Int) {
+                view.evaluateJavascript(JudolContentScanner.EXTRACTION_SCRIPT) { result ->
+                    if (session.judolScanInFlightUrl == url) session.judolScanInFlightUrl = ""
+                    if (session.isDestroyed || !isStillOnHost() || session.isCloudflareChallengeActive) {
+                        return@evaluateJavascript
+                    }
+                    try {
+                        val features = JudolContentScanner.parseFeatures(result) ?: return@evaluateJavascript
+                        val freshSettings = settingsRepository.settingsFlow.value
+                        val verdict = JudolContentScanner.evaluate(context, freshSettings, cleanHost, features)
+                        android.util.Log.d(
+                            "JudolScan",
+                            "attempt=$attempt host=$cleanHost textLen=${features.textLength} " +
+                                "articleLen=${features.articleTextLength} hasPw=${features.hasPasswordInput} " +
+                                "anchors=${features.anchorTexts.size} buttons=${features.buttonTexts.size} " +
+                                "links=${features.linkHosts.size} hints=${features.inputHints.size} frames=${features.frameSrcs} " +
+                                "prompt=${verdict.shouldPrompt} judol=${verdict.judolScore} editorial=${verdict.editorialScore} signals=${verdict.signals}",
+                        )
+                        if (!verdict.shouldPrompt) {
+                            // SPA pages (e.g. direct register forms) render their
+                            // real content well after onPageFinished. If this
+                            // first scan saw an unsettled shell, retry once.
+                            val looksUnsettled = features.textLength < 1500
+                            if (attempt < 4 && looksUnsettled) {
+                                session.judolScanInFlightUrl = url
+                                view.postDelayed({ evaluateOnce(attempt + 1) }, 5000L)
+                            }
+                            return@evaluateJavascript
+                        }
+                        // Deliberately do NOT mark promptedUrl here: dismissal
+                        // without a choice must prompt again on the next load.
+                        // Only Allow/Block (inside the request actions) settles it.
+                        presentJudolPrompt(view, url, cleanHost, verdict, freshSettings)
+                    } catch (e: Exception) {
+                        android.util.Log.e("SystemWebViewClient", "Judol content scan failed", e)
+                    }
+                }
+            }
+
+            view.postDelayed({
+                try {
+                    if (session.isDestroyed) {
+                        if (session.judolScanInFlightUrl == url) session.judolScanInFlightUrl = ""
+                        return@postDelayed
+                    }
+                    if (!isStillOnHost() || session.isCloudflareChallengeActive) {
+                        if (session.judolScanInFlightUrl == url) session.judolScanInFlightUrl = ""
+                        return@postDelayed
+                    }
+                    evaluateOnce(0)
+                } catch (e: Exception) {
+                    if (session.judolScanInFlightUrl == url) session.judolScanInFlightUrl = ""
+                    android.util.Log.e("SystemWebViewClient", "Judol content scan scheduling failed", e)
+                }
+            }, 900L)
+        } catch (e: Exception) {
+            android.util.Log.e("SystemWebViewClient", "Judol content scan scheduling failed", e)
+        }
+    }
+
+    /**
+     * Returns the cleaned host if this navigation must be blocked outright:
+     * either the user blocked the domain (custom filter list — this is also
+     * where prompt/auto blocks land) or it is a known judol host. Main-frame
+     * requests are deliberately not blocked in shouldInterceptRequest
+     * (Cloudflare challenges need them), so reload/history/cache restores
+     * must be stopped here at the navigation layer instead.
+     */
+    private fun blockedJudolCleanHost(
+        url: String,
+        settings: com.yue.browser.domain.model.BrowserSettings,
+    ): String? {
+        if (!AdBlockEngine.isAdblockActive(settings)) return null
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        val host = try {
+            android.net.Uri.parse(url).host?.lowercase(Locale.US) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        if (host.isBlank()) return null
+        val cleanHost = JudolContentScanner.normalizeHost(host)
+        val isWhitelisted = settings.adblockWhitelistedDomains.any {
+            cleanHost == it || cleanHost.endsWith(".$it")
+        } || AdBlockEngine.whitelistHosts.any {
+            cleanHost == it || cleanHost.endsWith(".$it")
+        }
+        if (isWhitelisted) return null
+        val customBlocked = settings.customAdBlockFilters.any {
+            cleanHost == it || cleanHost.endsWith(".$it")
+        }
+        // Only user-blocked domains and the server-verified judol list block
+        // navigation outright. isJudolHost includes every generic ad host
+        // (easylist/abpindo extractions), which would false-positive real
+        // sites like shopee.co.id (in abpindo only as a $popup target).
+        return if (customBlocked || AdBlockEngine.isVerifiedJudolHost(context, host)) cleanHost else null
+    }
+
+    private fun presentJudolPrompt(
+        view: WebView,
+        url: String,
+        cleanHost: String,
+        verdict: JudolVerdict,
+        settings: com.yue.browser.domain.model.BrowserSettings,
+    ) {
+        fun blockDomain() {
+            session.judolPromptedUrl = url
+            settingsRepository.addCustomAdBlockFilter(cleanHost)
+            val sharingEnabled = settingsRepository.settingsFlow.value.judolReportSharingEnabled
+            if (sharingEnabled && !isPrivate && !session.isPrivate) {
+                try {
+                    val path = try {
+                        android.net.Uri.parse(url).encodedPath?.ifBlank { "/" } ?: "/"
+                    } catch (_: Exception) {
+                        "/"
+                    }
+                    JudolReportQueue(context.applicationContext).enqueue(
+                        JudolReportQueue.newReport(
+                            host = cleanHost,
+                            path = path,
+                            signals = verdict.signals,
+                            judolScore = verdict.judolScore,
+                            editorialScore = verdict.editorialScore,
+                            appVersion = BuildConfig.VERSION_NAME,
+                        ),
+                    )
+                } catch (e: Exception) {
+                    android.util.Log.e("SystemWebViewClient", "Failed to queue judol report", e)
+                }
+            }
+            showJudolBlockedPage(view, url, cleanHost)
+        }
+
+        // Auto-block mode: block immediately without prompting. The domain
+        // lands in the same custom-filter list the user can unblock from
+        // Settings → Adblock Filters.
+        if (settingsRepository.settingsFlow.value.isJudolAutoBlockEnabled) {
+            blockDomain()
+            return
+        }
+
+        val callback = session.judolPromptCallback
+        if (callback == null) {
+            android.util.Log.w("SystemWebViewClient", "No judol prompt callback wired; skipping prompt for $cleanHost")
+            return
+        }
+
+        setJudolBlur(view, enabled = true)
+        val request = com.yue.browser.data.adblock.JudolPromptRequest(
+            tabId = session.id,
+            url = url,
+            host = cleanHost,
+            verdict = verdict,
+            showReportNote = settings.judolReportSharingEnabled && !isPrivate && !session.isPrivate,
+            onBlock = { blockDomain() },
+            onAllow = {
+                // Decision made: settle this URL + remember host for 30 days.
+                session.judolPromptedUrl = url
+                val expiresAt = System.currentTimeMillis() + JUDOL_ALLOW_DURATION_MS
+                settingsRepository.recordJudolAllowedHost(cleanHost, expiresAt)
+                setJudolBlur(view, enabled = false)
+            },
+            onDismiss = {
+                // No decision: deliberately leave promptedUrl unset so the
+                // next load of this page prompts again.
+                setJudolBlur(view, enabled = false)
+            },
+        )
+        try {
+            callback(request)
+        } catch (e: Exception) {
+            setJudolBlur(view, enabled = false)
+            android.util.Log.e("SystemWebViewClient", "Failed to present judol prompt", e)
+        }
+    }
+
+    private fun setJudolBlur(view: WebView, enabled: Boolean) {
+        try {
+            val script = if (enabled) {
+                "(function(){try{var s=document.getElementById('__yue_judol_blur__');if(!s){s=document.createElement('style');s.id='__yue_judol_blur__';s.textContent='html{filter:blur(5px)!important}';(document.head||document.documentElement).appendChild(s);}}catch(e){}})()"
+            } else {
+                "(function(){try{var s=document.getElementById('__yue_judol_blur__');if(s)s.remove();}catch(e){}})()"
+            }
+            view.evaluateJavascript(script, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showJudolBlockedPage(view: WebView, url: String, cleanHost: String) {
+        try {
+            view.stopLoading()
+            session.suppressAutoSave = true
+            session.errorPageLoadPending = true
+            // Mark as error/blocked page so the navigation guards in
+            // onPageStarted/onPageFinished skip this loadData page (its base
+            // URL is the blocked judol URL) instead of looping reloads.
+            session.isShowingErrorPage = true
+            session.isShowingJudolBlockedPage = true
+            // Reuse the standard Yue error page design (moon illustration,
+            // badge, advanced details) instead of a one-off blocked page.
+            val currentSettings = settingsRepository.settingsFlow.value
+            // Follow the *app* theme for this page (like the Yue error pages'
+            // chrome), not the webpage dark-mode simulation: appThemeMode
+            // dark/light/system decides.
+            val isDarkActive = when (currentSettings.appThemeMode) {
+                "dark" -> true
+                "light" -> false
+                else -> (context.resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+            }
+            val html = WebViewErrorPage.getBlockedDomainHtml(
+                context = context,
+                blockedUrl = url,
+                blockedHost = cleanHost,
+                isDarkActive = isDarkActive,
+                isPrivate = isPrivate,
+            )
+            try {
+                view.loadDataWithBaseURL(url, html, "text/html", "UTF-8", url)
+            } catch (_: Exception) {
+                view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("SystemWebViewClient", "Failed to show judol blocked page", e)
+        }
+    }
+
+    private companion object {
+        const val JUDOL_ALLOW_DURATION_MS = 30L * 24 * 60 * 60 * 1000
     }
 }

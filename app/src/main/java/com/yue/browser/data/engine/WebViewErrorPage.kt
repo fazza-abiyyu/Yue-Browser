@@ -116,6 +116,32 @@ object WebViewErrorPage {
         )
     }
 
+    fun getBlockedDomainHtml(
+        context: android.content.Context,
+        blockedUrl: String?,
+        blockedHost: String,
+        isDarkActive: Boolean,
+        isPrivate: Boolean
+    ): String {
+        val safeFailedUrl = (blockedUrl ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val safeHost = blockedHost.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        return buildHtml(
+            title = context.getString(R.string.judol_blocked_title),
+            subtitle = context.getString(R.string.judol_blocked_message, safeHost),
+            errCodeBg = "403",
+            errCodeStr = "ERR_DOMAIN_BLOCKED",
+            safeFailedUrl = safeFailedUrl,
+            safeDescription = safeHost,
+            isDarkActive = isDarkActive,
+            isPrivate = isPrivate,
+            retryButtonText = context.getString(R.string.judol_blocked_back),
+            advancedModeText = context.getString(R.string.error_advanced_mode),
+            backToHomeText = context.getString(R.string.error_back_to_home),
+            technicalDetailsText = context.getString(R.string.error_technical_details),
+            retryUrl = "yue://blocked-back"
+        )
+    }
+
     fun getCustomHttpErrorHtml(
         context: android.content.Context,
         failedUrl: String?,
@@ -192,8 +218,12 @@ object WebViewErrorPage {
         retryButtonText: String = "Coba Lagi",
         advancedModeText: String = "Mode Lanjutan",
         backToHomeText: String = "Kembali ke Beranda",
-        technicalDetailsText: String = "Detail masalah teknis:"
+        technicalDetailsText: String = "Detail masalah teknis:",
+        retryUrl: String? = null,
+        retryAction: String? = null
     ): String {
+        val retryTarget = retryUrl ?: safeFailedUrl
+        val retryActionJs = retryAction ?: "window.location.replace('$retryTarget')"
         // Theme Colors
         val bgColor = if (isDarkActive) "#0E0C0D" else "#F9F9F9"
         val textColor = if (isDarkActive) "#F0E0E2" else "#1A1C1C"
@@ -526,7 +556,7 @@ object WebViewErrorPage {
         
         <!-- Action Buttons -->
         <div class="btns-container">
-            <a class="btn-primary" href="#" onclick="window.location.replace('$safeFailedUrl'); return false;">
+            <a class="btn-primary" href="#" onclick="$retryActionJs; return false;">
                 <!-- Inline refresh icon SVG -->
                 <svg class="refresh-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>

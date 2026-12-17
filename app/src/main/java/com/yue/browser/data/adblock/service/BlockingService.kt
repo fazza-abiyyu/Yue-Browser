@@ -76,11 +76,32 @@ class BlockingService(
     // Cache hasil per host — host yang sama di-request berkali-kali dalam satu page load.
     private val judolResultCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
+    private var verifiedJudolHosts: Set<String>? = null
+
     /** Called after remote rules sync — drops cached keyword lists so next check re-reads rulesDir. */
     fun reloadJudolKeywords() {
         strictJudolKeywords = null
         moderateJudolKeywords = null
+        verifiedJudolHosts = null
         judolResultCache.clear()
+    }
+
+    /**
+     * True only for hosts in the server-verified judol list
+     * (host_domains.txt). Deliberately narrower than isJudolHost (which
+     * includes every ad/tracker host): navigation guards use this so a
+     * legitimate site that merely appears in a generic ad list
+     * (e.g. shopee.co.id via a $popup rule) is never blocked outright.
+     */
+    fun isVerifiedJudolHost(context: Context, host: String): Boolean {
+        val lowerHost = host.lowercase(Locale.US)
+        val hosts = verifiedJudolHosts ?: com.yue.browser.data.adblock.RuleFiles
+            .lines(context, "host_domains.txt", "filters/host_domains.txt")
+            .map { it.trim().lowercase(Locale.US).trimEnd('.') }
+            .filter { it.isNotEmpty() }
+            .toSet()
+            .also { verifiedJudolHosts = it }
+        return hosts.any { lowerHost == it || lowerHost.endsWith(".$it") }
     }
 
     fun isJudolHost(context: Context, host: String): Boolean {

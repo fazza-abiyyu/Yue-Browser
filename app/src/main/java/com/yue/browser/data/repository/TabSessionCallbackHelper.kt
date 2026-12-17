@@ -40,6 +40,12 @@ object TabSessionCallbackHelper {
                     }
                 }
             }
+            session.judolPromptCallback = { request ->
+                repository._judolPrompt.value = request
+            }
+            session.externalAppPromptCallback = { request ->
+                repository._externalAppPrompt.value = request
+            }
             session.requestCloseCallback = {
                 try {
                     val currentList = repository._tabs.value

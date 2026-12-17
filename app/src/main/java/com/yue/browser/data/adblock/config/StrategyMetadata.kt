@@ -16,6 +16,7 @@ data class RuleMetadata(
     val dangerousElements: RuleFileInfo,
     val gamblingModerate: RuleFileInfo,
     val gamblingStrict: RuleFileInfo,
+    val judolDomains: RuleFileInfo = RuleFileInfo(version = 0, hash = ""),
     val cookieBannerSelectors: RuleFileInfo,
 )
 

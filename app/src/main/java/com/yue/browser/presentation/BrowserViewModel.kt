@@ -53,6 +53,8 @@ class BrowserViewModel(
 ) : ViewModel() {
 
     val tabs: StateFlow<List<BrowserTab>> = tabRepository.tabsFlow
+    val judolPrompt: StateFlow<com.yue.browser.data.adblock.JudolPromptRequest?> = tabRepository.judolPromptFlow
+    val externalAppPrompt: StateFlow<com.yue.browser.data.engine.ExternalAppPromptRequest?> = tabRepository.externalAppPromptFlow
     val activeTabIndex: StateFlow<Int> = tabRepository.activeTabIndexFlow
     val groups: StateFlow<Map<String, TabGroup>> = tabRepository.groupsFlow
     val settings: StateFlow<BrowserSettings> = settingsRepository.settingsFlow
@@ -352,11 +354,6 @@ class BrowserViewModel(
         settingsRepository.setAdBlockEnabled(enabled)
     }
 
-    fun setAdblockProfile(profile: String) {
-        settingsRepository.setAdblockProfile(profile)
-        AdBlockEngine.setProfile(profile)
-    }
-
     fun toggleUserScript(enabled: Boolean) {
         settingsRepository.setUserScriptEnabled(enabled)
     }
@@ -367,6 +364,36 @@ class BrowserViewModel(
 
     fun saveAddonMetadata(addonId: String, name: String, version: String, author: String, description: String) {
         settingsRepository.saveAddonMetadata(addonId, name, version, author, description)
+    }
+
+    fun resolveJudolPrompt(block: Boolean) {
+        val request = tabRepository.judolPromptFlow.value ?: return
+        tabRepository.setJudolPrompt(null)
+        if (block) request.onBlock() else request.onAllow()
+    }
+
+    fun dismissJudolPrompt() {
+        val request = tabRepository.judolPromptFlow.value ?: return
+        tabRepository.setJudolPrompt(null)
+        request.onDismiss()
+    }
+
+    fun resolveExternalAppPrompt(confirmed: Boolean) {
+        val request = tabRepository.externalAppPromptFlow.value ?: return
+        tabRepository.setExternalAppPrompt(null)
+        if (confirmed) request.onConfirm() else request.onCancel()
+    }
+
+    fun setJudolContentScanEnabled(enabled: Boolean) {
+        settingsRepository.setJudolContentScanEnabled(enabled)
+    }
+
+    fun setJudolReportSharingEnabled(enabled: Boolean) {
+        settingsRepository.setJudolReportSharingEnabled(enabled)
+    }
+
+    fun setJudolAutoBlockEnabled(enabled: Boolean) {
+        settingsRepository.setJudolAutoBlockEnabled(enabled)
     }
 
     fun addCustomFilter(filter: String) {

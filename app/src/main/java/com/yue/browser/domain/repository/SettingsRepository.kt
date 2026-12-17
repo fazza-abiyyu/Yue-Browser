@@ -11,11 +11,15 @@ interface SettingsRepository {
     fun setJavaScriptEnabled(enabled: Boolean)
     fun setSearchEngineUrl(url: String)
     fun setAdBlockEnabled(enabled: Boolean)
-    fun setAdblockProfile(profile: String)
     fun setAddonEnabled(addonId: String, enabled: Boolean)
     fun saveAddonMetadata(addonId: String, name: String, version: String, author: String, description: String)
     fun addCustomAdBlockFilter(filter: String)
     fun removeCustomAdBlockFilter(filter: String)
+    fun setJudolContentScanEnabled(enabled: Boolean)
+    fun setJudolReportSharingEnabled(enabled: Boolean)
+    fun setJudolAutoBlockEnabled(enabled: Boolean)
+    fun recordJudolAllowedHost(host: String, expiresAtMillis: Long)
+    fun removeJudolAllowedHost(host: String)
 
     // Persistent CSS selectors dari element picker (per domain)
     fun addBlockedCssSelector(host: String, selector: String)
@@ -43,7 +47,7 @@ interface SettingsRepository {
     fun setVideoSpeedupEnabled(enabled: Boolean)
     fun setVideoSpeedupRate(rate: Float)
     fun setAutoPipEnabled(enabled: Boolean)
-    fun setVideoOrientationLocked(enabled: Boolean)
+    fun setVideoOrientationLocked(enabled: Boolean, orientation: Int = 0)
     
     // Whitelist
     fun addAdblockWhitelistedDomain(domain: String)

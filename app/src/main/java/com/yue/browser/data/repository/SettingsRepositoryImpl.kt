@@ -6,11 +6,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+import com.yue.browser.data.adblock.JudolReportQueue
 import com.yue.browser.domain.model.SpeedDialConfig
 
 class SettingsRepositoryImpl : SettingsRepository {
     companion object {
         val instance = SettingsRepositoryImpl()
+        const val JUDOL_UNBLOCK_ALLOW_DURATION_MS = 30L * 24 * 60 * 60 * 1000
     }
 
     private var sharedPreferences: android.content.SharedPreferences? = null
@@ -82,6 +84,7 @@ class SettingsRepositoryImpl : SettingsRepository {
         val videoSpeedupRate = prefs.getFloat("videoSpeedupRate", defaultSettings.videoSpeedupRate)
         val isAutoPip = prefs.getBoolean("isAutoPipEnabled", defaultSettings.isAutoPipEnabled)
         val isVideoOrientationLocked = prefs.getBoolean("isVideoOrientationLocked", defaultSettings.isVideoOrientationLocked)
+        val videoLockedOrientation = prefs.getInt("videoLockedOrientation", defaultSettings.videoLockedOrientation)
         val searchUrl = prefs.getString("searchEngineUrl", defaultSettings.searchEngineUrl) ?: defaultSettings.searchEngineUrl
         val isDownloadMultiThread = prefs.getBoolean("isDownloadMultiThread", defaultSettings.isDownloadMultiThread)
         val downloadDirectory = prefs.getString("downloadDirectory", defaultSettings.downloadDirectory) ?: defaultSettings.downloadDirectory
@@ -89,7 +92,6 @@ class SettingsRepositoryImpl : SettingsRepository {
         val defaultConnectionCount = prefs.getInt("defaultConnectionCount", defaultSettings.defaultConnectionCount)
         val firstRunCompleted = prefs.getBoolean("firstRunCompleted", defaultSettings.firstRunCompleted)
         val isAdBlock = true // FORCED ON for testing
-        val adblockProfile = prefs.getString("adblockProfile", defaultSettings.adblockProfile) ?: defaultSettings.adblockProfile
         val enabledAddons = prefs.getStringSet("enabledAddons", defaultSettings.enabledAddons) ?: defaultSettings.enabledAddons
         
         val isHttpsOnlyMode = prefs.getBoolean("isHttpsOnlyModeEnabled", defaultSettings.isHttpsOnlyModeEnabled)
@@ -133,6 +135,25 @@ class SettingsRepositoryImpl : SettingsRepository {
             list
         } catch (e: Exception) {
             emptyList<String>()
+        }
+
+        val isJudolContentScan = prefs.getBoolean("isJudolContentScanEnabled", defaultSettings.isJudolContentScanEnabled)
+        val judolReportSharing = prefs.getBoolean("judolReportSharingEnabled", defaultSettings.judolReportSharingEnabled)
+        val isJudolAutoBlock = prefs.getBoolean("isJudolAutoBlockEnabled", defaultSettings.isJudolAutoBlockEnabled)
+        val judolAllowedJson = prefs.getString("judolAllowedHosts", "{}") ?: "{}"
+        val judolAllowedHosts = try {
+            val obj = org.json.JSONObject(judolAllowedJson)
+            val now = System.currentTimeMillis()
+            val map = mutableMapOf<String, Long>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val host = keys.next()
+                val expiry = obj.getLong(host)
+                if (expiry > now) map[host] = expiry
+            }
+            map
+        } catch (e: Exception) {
+            emptyMap<String, Long>()
         }
 
         val speedDialsJson = prefs.getString("speedDials", "") ?: ""
@@ -203,10 +224,13 @@ class SettingsRepositoryImpl : SettingsRepository {
             isJavaScriptEnabled = isJs,
             searchEngineUrl = searchUrl,
             isAdBlockEnabled = isAdBlock,
-            adblockProfile = adblockProfile,
             enabledAddons = enabledAddons,
             isUserScriptEnabled = isUserScript,
             customAdBlockFilters = customFilters,
+            isJudolContentScanEnabled = isJudolContentScan,
+            judolReportSharingEnabled = judolReportSharing,
+            isJudolAutoBlockEnabled = isJudolAutoBlock,
+            judolAllowedHosts = judolAllowedHosts,
             speedDials = speedDials,
             addonsMetadata = addonsMetadata,
             blockedCssSelectors = blockedSelectors,
@@ -224,6 +248,7 @@ class SettingsRepositoryImpl : SettingsRepository {
             videoSpeedupRate = videoSpeedupRate,
             isAutoPipEnabled = isAutoPip,
             isVideoOrientationLocked = isVideoOrientationLocked,
+            videoLockedOrientation = videoLockedOrientation,
             adblockWhitelistedDomains = savedAdblockWhitelist,
             darkmodeWhitelistedDomains = savedDarkmodeWhitelist,
             isDownloadMultiThread = isDownloadMultiThread,
@@ -255,6 +280,12 @@ class SettingsRepositoryImpl : SettingsRepository {
         
         val filtersArray = org.json.JSONArray()
         current.customAdBlockFilters.forEach { filtersArray.put(it) }
+
+        val judolAllowedObj = org.json.JSONObject()
+        val judolNow = System.currentTimeMillis()
+        current.judolAllowedHosts.forEach { (host, expiry) ->
+            if (expiry > judolNow) judolAllowedObj.put(host, expiry)
+        }
         
         val speedDialsArray = org.json.JSONArray()
         current.speedDials.forEach { dial ->
@@ -292,9 +323,12 @@ class SettingsRepositoryImpl : SettingsRepository {
             putBoolean("isUserScriptEnabled", current.isUserScriptEnabled)
             putString("searchEngineUrl", current.searchEngineUrl)
             putBoolean("isAdBlockEnabled", current.isAdBlockEnabled)
-            putString("adblockProfile", current.adblockProfile)
             putStringSet("enabledAddons", current.enabledAddons)
             putString("customAdBlockFilters", filtersArray.toString())
+            putBoolean("isJudolContentScanEnabled", current.isJudolContentScanEnabled)
+            putBoolean("judolReportSharingEnabled", current.judolReportSharingEnabled)
+            putBoolean("isJudolAutoBlockEnabled", current.isJudolAutoBlockEnabled)
+            putString("judolAllowedHosts", judolAllowedObj.toString())
             putString("speedDials", speedDialsArray.toString())
             putString("addonsMetadata", addonsMetadataObj.toString())
             putString("blockedCssSelectors", blockedSelectorsObj.toString())
@@ -312,6 +346,7 @@ class SettingsRepositoryImpl : SettingsRepository {
             putFloat("videoSpeedupRate", current.videoSpeedupRate)
             putBoolean("isAutoPipEnabled", current.isAutoPipEnabled)
             putBoolean("isVideoOrientationLocked", current.isVideoOrientationLocked)
+            putInt("videoLockedOrientation", current.videoLockedOrientation)
             putStringSet("adblockWhitelistedDomains", current.adblockWhitelistedDomains)
             putStringSet("darkmodeWhitelistedDomains", current.darkmodeWhitelistedDomains)
             putBoolean("isDownloadMultiThread", current.isDownloadMultiThread)
@@ -373,11 +408,6 @@ class SettingsRepositoryImpl : SettingsRepository {
         saveSettings()
     }
 
-    override fun setAdblockProfile(profile: String) {
-        _settings.value = _settings.value.copy(adblockProfile = profile)
-        saveSettings()
-    }
-
     override fun setAddonEnabled(addonId: String, enabled: Boolean) {
         val current = _settings.value.enabledAddons.toMutableSet()
         if (enabled) {
@@ -416,6 +446,54 @@ class SettingsRepositoryImpl : SettingsRepository {
             customAdBlockFilters = _settings.value.customAdBlockFilters - filter
         )
         saveSettings()
+        // Unblocking a domain cancels its still-queued judol report.
+        appContext?.let { ctx ->
+            runCatching {
+                JudolReportQueue(ctx).removeByHost(
+                    filter.trim().lowercase().removePrefix("www.").removePrefix("m."),
+                )
+            }
+        }
+        // Manual unblock is an explicit user decision: remember it like
+        // "Allow" on the prompt so auto-block/prompt do not immediately
+        // re-block the same host on the next visit.
+        recordJudolAllowedHost(
+            filter,
+            System.currentTimeMillis() + JUDOL_UNBLOCK_ALLOW_DURATION_MS,
+        )
+    }
+
+    override fun setJudolContentScanEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(isJudolContentScanEnabled = enabled)
+        saveSettings()
+    }
+
+    override fun setJudolReportSharingEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(judolReportSharingEnabled = enabled)
+        saveSettings()
+    }
+
+    override fun setJudolAutoBlockEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(isJudolAutoBlockEnabled = enabled)
+        saveSettings()
+    }
+
+    override fun recordJudolAllowedHost(host: String, expiresAtMillis: Long) {
+        val cleanHost = host.trim().lowercase().removePrefix("www.").removePrefix("m.")
+        if (cleanHost.isBlank()) return
+        val current = _settings.value.judolAllowedHosts.toMutableMap()
+        current[cleanHost] = expiresAtMillis
+        _settings.value = _settings.value.copy(judolAllowedHosts = current)
+        saveSettings()
+    }
+
+    override fun removeJudolAllowedHost(host: String) {
+        val cleanHost = host.trim().lowercase().removePrefix("www.").removePrefix("m.")
+        val current = _settings.value.judolAllowedHosts.toMutableMap()
+        if (current.remove(cleanHost) != null) {
+            _settings.value = _settings.value.copy(judolAllowedHosts = current)
+            saveSettings()
+        }
     }
 
     override fun addBlockedCssSelector(host: String, selector: String) {
@@ -614,8 +692,11 @@ class SettingsRepositoryImpl : SettingsRepository {
         saveSettings()
     }
 
-    override fun setVideoOrientationLocked(enabled: Boolean) {
-        _settings.value = _settings.value.copy(isVideoOrientationLocked = enabled)
+    override fun setVideoOrientationLocked(enabled: Boolean, orientation: Int) {
+        _settings.value = _settings.value.copy(
+            isVideoOrientationLocked = enabled,
+            videoLockedOrientation = if (orientation != 0) orientation else _settings.value.videoLockedOrientation
+        )
         saveSettings()
     }
 

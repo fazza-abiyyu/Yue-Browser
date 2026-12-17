@@ -8,6 +8,8 @@ import com.yue.browser.data.adblock.config.AdBlockPolicy
 import com.yue.browser.data.adblock.config.RuleFileInfo
 import com.yue.browser.data.adblock.config.RuleMetadata
 import com.yue.browser.data.adblock.config.StrategyMetadata
+import com.yue.browser.data.adblock.JudolReport
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -106,6 +108,60 @@ class StrategyApi(
         }
     }
 
+    data class JudolReportResult(
+        val accepted: List<String>,
+        val duplicates: List<String>,
+    )
+
+    /**
+     * Uploads user-confirmed judol domain reports (queued locally by
+     * JudolReportQueue) to yue.v-va.cc for server-side verification.
+     * Throws on any non-2xx response so callers keep the queue intact,
+     * except explicit duplicates which the server also acknowledges.
+     */
+    fun submitJudolReports(reports: List<JudolReport>): JudolReportResult {
+        val reportsArr = JSONArray()
+        for (r in reports) {
+            val o = JSONObject()
+            o.put("reportId", r.reportId)
+            o.put("host", r.host)
+            o.put("path", r.path)
+            val sig = JSONArray()
+            r.signals.forEach { sig.put(it) }
+            o.put("signals", sig)
+            o.put("source", r.source)
+            r.judolScore?.let { o.put("judolScore", it) }
+            r.editorialScore?.let { o.put("editorialScore", it) }
+            r.detectedAt?.let { o.put("detectedAt", it) }
+            r.appVersion?.let { o.put("appVersion", it) }
+            r.ruleHash?.let { o.put("ruleHash", it) }
+            reportsArr.put(o)
+        }
+        val body = JSONObject().put("reports", reportsArr).toString()
+
+        val connection = (URL("$resolvedBaseUrl/adblock/host-reports").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+        }
+        return try {
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            if (code !in 200..299) throw Exception("HTTP $code")
+            val text = connection.inputStream.bufferedReader().readText()
+            val value = JSONObject(text).optJSONObject("value") ?: JSONObject()
+            fun ids(key: String): List<String> {
+                val arr = value.optJSONArray(key) ?: return emptyList()
+                return List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+            }
+            JudolReportResult(accepted = ids("accepted"), duplicates = ids("duplicates"))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun getBaseUrl(): String = resolvedBaseUrl
 
     private fun parseMetadata(json: JSONObject): StrategyMetadata {
@@ -122,11 +178,12 @@ class StrategyApi(
                 dangerousElements = parseRuleInfo(rules.optJSONObject("dangerousElements") ?: JSONObject()),
                 gamblingModerate = parseRuleInfo(rules.optJSONObject("gamblingModerate") ?: JSONObject()),
                 gamblingStrict = parseRuleInfo(rules.optJSONObject("gamblingStrict") ?: JSONObject()),
+                judolDomains = parseRuleInfo(rules.optJSONObject("judolDomains") ?: JSONObject()),
                 cookieBannerSelectors = parseRuleInfo(rules.optJSONObject("cookieBannerSelectors") ?: JSONObject()),
             ),
             availableProfiles = json.optJSONArray("availableProfiles")?.let { arr ->
                 (0 until arr.length()).map { arr.getString(it) }
-            } ?: listOf("balanced", "aggressive", "minimal", "anti-judol"),
+            } ?: listOf("balanced", "aggressive", "minimal", "strict"),
         )
     }
 

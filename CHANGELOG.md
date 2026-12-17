@@ -2,11 +2,50 @@
 
 All notable changes to this project will be documented in this file.
 
+## \[1.1.15] - 2026-12-17
+
+### ✨ New Features
+
+- **Gambling Content Scan & Prompt**: Pages on unknown domains are now scanned after rendering — bounded text/link/button extraction that also pierces same-origin iframes and open shadow DOM, with retries for late-rendering SPAs. Suspicious gambling pages (transactional calls-to-action, deposit/withdraw/RTP/bonus signals in Indonesian, Malay, Thai, Mandarin, Myanmar, Vietnamese and English, outbound links to known gambling hosts) prompt a themed **Block domain / Allow** modal instead of silently loading; news and editorial content *about* gambling is excluded via editorial signals and trusted-news suffixes, and private tabs, Cloudflare challenges, and whitelisted hosts are skipped. Dismissing the prompt without choosing re-asks on the next load; **Allow** remembers the host for 30 days, **Block** blocks the domain immediately.
+- **Auto-Block Mode**: New toggle in Adblock Filters — detected gambling domains are blocked immediately without prompting, landing in the same blocked-domains list where they can be unblocked anytime. Scan and report-sharing toggles live alongside it, in English and Indonesian.
+- **User-Blocked Gambling Reports**: Domains blocked from the prompt (or by auto-block) are queued on-device — host, path, and signal codes only, never page content, query strings, or cookies — and uploaded on the regular sync cycle. One pending report per host; unblocking a domain cancels its queued report, and turning off report sharing drops the queue.
+- **Server-Verified Gambling List**: Verified domains are published by the Yue-AdBlock server as `host_domains.txt`, synced to clients like other rule files, and blocked at the navigation layer — so a domain reported by any user eventually blocks for everyone, even if it was manually unblocked locally. Reports for already-listed hosts are deduplicated server-side.
+- **External App Prompt**: Tapped links that would open an external app now ask first, in a themed modal showing only the resolved app name/icon (the deep-link URL and any login token in it never reaches the UI). Genuine user gestures and auth-callback deep links pass through; ambiguous fake-button/script redirects prompt instead of opening silently, a just-declined URL is not re-asked for 30 seconds, and "Block External App Redirects" is now on by default. If no installed app can open the link, the `browser_fallback_url` target loads in the browser instead of failing silently.
+- **Incognito Tab Switcher Exit**: When incognito tabs are locked, the tab-switcher header menu is hidden (no Settings leak before authentication) and a button switches to the normal tabs list without unlocking. Any open overlay — menu sheet, settings, history, downloads, picker — closes the moment the lock engages, so no private content flashes before authentication.
+
+### 🎨 Improvements
+
+- **Themed Gambling Prompt & Blocked Page**: The gambling modal and blocked page follow the Yue design tokens in both light and dark modes and are localized EN/ID. The blocked page reuses the standard Yue error page (moon illustration, 403 watermark, `ERR_DOMAIN_BLOCKED` badge, Advanced Mode) with a primary **Back** action to the previous web page — closing popup/banner tabs back to their opener tab, or history-back otherwise — while "Back to home" remains under Advanced Mode.
+- **Undo Close-Tab Banner**: Repositioned to sit left of the add-tab FAB on the same baseline (never covering it), with navigation-bar padding, a 22dp card, pill Undo action, and a circular close button.
+- **Fullscreen Orientation Lock**: The orientation at lock time is now remembered and restored on later fullscreen sessions, instead of forcing whatever orientation the device happens to be in (or landscape) when fullscreen starts.
+
+### 🐛 Bug Fixes
+
+- **Blocked Domains Could Be Re-Entered via Reload/History**: User-blocked and server-verified domains are now also enforced at the navigation layer (`onPageStarted` / `onPageFinished` / main-frame intercept), so reloads, history restores, and back-forward-cache returns cannot re-enter them. Relatedly, the blocked page no longer reload-loops on itself.
+- **Back From the Blocked Page (Speed-Dial Flow)**: Back now skips history entries belonging to blocked gambling hosts — previously it landed on the blocked URL entry itself and instantly re-blocked, making Back feel broken from the home screen. It now lands on the beranda/previous real page.
+- **Shopee False Positive**: A `$popup`-scoped ABPindo rule for `shopee.co.id` was being extracted server-side into a global host block, and the new navigation guard used the full ad-blocklist check — together they blocked Shopee entirely. The server extractor now skips `$popup` rules, and the client navigation guard only blocks user-blocked domains and the verified gambling list; generic ad lists no longer block main-frame navigation to legitimate sites.
+- **OAuth/Login Popups Killed**: Popup protection treated any query parameter holding an `http(s)` URL as a shortener redirect target, so login flows that pass context URLs (`origin=`, `referer=`, `redirect_uri=`, `callback_url=`, …) — e.g. Google sign-in via GIS — were mis-detected as ad redirects and blocked. Those context parameters are now never extracted as redirect targets, and OAuth/login URLs are exempt from redirect-chain heuristics entirely.
+- **Missed Chinese Register Pages**: Gambling sites that open straight on a Mandarin register form were missed because the form renders late, masks passwords with `type="text"` inputs, and letterspaces CJK button labels. Extraction now retries until the SPA settles, detects password fields from localised placeholders, normalises spaced CJK labels, and recognises direct member-gate pages via regional context (IDR/+62, 18+, customer service, free-trial wording) in ID/TH/MY/CN/MM/VN/EN.
+
+### 🗑️ Removed
+
+- **Adblock Filtering Profiles**: The in-app profile picker introduced in 1.1.14 (Balanced / Aggressive / Minimal / Anti-Gambling / Streaming chips on Adblock Filters) is gone — sync now requests the server's default policy, and the persisted `adblockProfile` setting was dropped from `BrowserSettings`. The Anti-Gambling profile is renamed **Strict** in the strategy defaults and docs; the README feature list and `docs/adblock.md` were updated to match.
+
+### 🔧 Internal
+
+- **Yue-AdBlock Server (yue.v-va.cc)**: New gambling report intake — `POST /adblock/host-reports` with strict Zod validation, MongoDB storage (`judol_reports` / `judol_candidates` / `rate_limits`), and Mongo-backed per-IP rate limiting (hashed IPs, `429` + `Retry-After`). Scheduled verifier (GitHub Actions → protected endpoints) re-fetches candidates with SSRF guards and classifies them server-side into `PENDING → VERIFIED_JUDOL / REJECTED / ALREADY_EXISTS / INCONCLUSIVE → EXPORTED`, matching against the published list before fetching. Verified hosts are exported into the curated `lists/judol-verified.json`, compiled to `host_domains.txt` by the rulesync pipeline, and acknowledged after commit. A `migrate-lists-to-mongo.ts` script seeds the curated `lists/*.json` into a `filter_lists` collection, and the README/`.env.example` document the MongoDB security requirements (private network only, least-privilege user, no public port).
+- **Client Plumbing**: `JudolContentScanner` (extraction + multilingual classifier mirroring the server logic), persistent `JudolReportQueue`, `StrategyApi.submitJudolReports`, `judolDomains` metadata/sync loading, navigation guards in `SystemWebViewClient`/`SystemWebViewSession`, prompt flows through `TabRepository` → `ViewModel` → themed Compose dialogs, and the full design analysis in `docs/host-report-design.md`.
+- **Signal Rename**: `JUDOL_KEYWORD` → `RISKY_KEYWORD` in the detection pipeline; `DecisionEngine` falls back to the legacy key so policies cached from older server versions still score.
+- **Sync Cooldown**: Local-debug builds (loopback base URL) sync every 10 seconds for end-to-end testing; production remains at 6 hours.
+- **Landing Page**: `index.html` rebranded for 1.1.15 — new hero/marquee copy focused on speed, privacy and built-in adblock, rewritten SEO/OG/Twitter descriptions, and `softwareVersion` set to 1.1.15.
+- English and Indonesian strings for the gambling prompt, settings toggles, blocked page, and external-app prompt.
+- versionCode 22 / versionName 1.1.15.
+
 ## \[1.1.14] - 2026-12-09
 
 ### ✨ New Features
 
-- **Adblock Filtering Profiles**: Pick a remote policy profile on the Adblock Filters screen — Balanced, Aggressive, Minimal, Anti-Judol, or Streaming. The choice is persisted, restored on startup before sync, and drives which filter strategy the engine applies.
+- **Adblock Filtering Profiles**: Pick a remote policy profile on the Adblock Filters screen — Balanced, Aggressive, Minimal, Anti-Gambling, or Streaming. The choice is persisted, restored on startup before sync, and drives which filter strategy the engine applies.
 
 - **Long-Press Menu for Images & Links**: Brave-style native popup on long-press (open in new tab, copy link, download, share) detected via hit-test results. `<video>` is deliberately excluded so hold-to-speedup keeps working, and text selection is untouched for other content.
 
@@ -104,7 +143,7 @@ All notable changes to this project will be documented in this file.
 
 ### ⚡ Performance
 
-- **Judol Keyword Caching**: Gambling keyword assets and per-host detection results are cached instead of re-reading and re-parsing the asset files on every WebView request, removing per-request disk I/O that made script-heavy sites feel slow.
+- **Gambling Keyword Caching**: Gambling keyword assets and per-host detection results are cached instead of re-reading and re-parsing the asset files on every WebView request, removing per-request disk I/O that made script-heavy sites feel slow.
 
 - **Picker Overlay Refresh**: Selection overlays are now repositioned via a throttled scroll/resize listener, so selections stay accurate while scrolling without generating hundreds of layout reads per gesture.
 
@@ -184,7 +223,7 @@ All notable changes to this project will be documented in this file.
 
 - **False Positive Adblock (Adapter/Address/Admin)**: Parser easylist/abpindo sekarang strict — hanya menerima pattern `||domain.com^` dan `|https://domain.com/`, dengan validator `isValidHostname()` (FQDN proper). Keyword `adClassFragments` dipangkas: hapus `ad-`, `ad_`, `promo`, `promotion`, `suggested`, `betting`, `casino`, `gambling`, `slot-`, dll. CSS selector umum dipangkas: hapus `[class*='ad-']`, `[id*='ad-']`, `[class*='promo']`, `[class*='recommend']`, `[id*='google_translate']`.
 
-- **Back Navigasi Masuk Iklan Judol**: `goBack()` rewrite — cek semua consecutive entries di belakang history dan skip semuanya lewat post chain (delayed 80ms antar step). Heuristic `shouldSkipOnBack` diperluas 4-layer detection: skippedRedirectUrls (runtime tracked) → judol keyword standalone (judi, slot, bandar, sbobet, dewa, hikari, bos88, ...) → kombinasi TLD suspect (.bet/.sbs/.gg/.vip/.club) + judol keyword → kombinasi TLD suspect + referral param (?ref=/?aff=/?promo=) → pure ad TLD (.win/.cash) → exact domain list. Semua layer punya whitelist prefix aman (google, youtube, detik, kompas, tokopedia, shopee, gojek, grab, dll).
+- **Back Navigasi Masuk Iklan Gambling**: `goBack()` rewrite — cek semua consecutive entries di belakang history dan skip semuanya lewat post chain (delayed 80ms antar step). Heuristic `shouldSkipOnBack` diperluas 4-layer detection: skippedRedirectUrls (runtime tracked) → gambling keyword standalone (judi, slot, bandar, sbobet, dewa, hikari, bos88, ...) → kombinasi TLD suspect (.bet/.sbs/.gg/.vip/.club) + gambling keyword → kombinasi TLD suspect + referral param (?ref=/?aff=/?promo=) → pure ad TLD (.win/.cash) → exact domain list. Semua layer punya whitelist prefix aman (google, youtube, detik, kompas, tokopedia, shopee, gojek, grab, dll).
 
 - **Lint Error (VIBRATE permission, themes v31, AppCompat EditText, ExperimentalGetImage, NewApi)**: Tambah `android.permission.VIBRATE`, split themes jadi `values/themes.xml` + `values-v31/themes.xml`, ganti EditText ke `AppCompatEditText`, tambah opt-in `ExperimentalGetImage` + lint.xml project-wide opt-in.
 
@@ -204,7 +243,7 @@ All notable changes to this project will be documented in this file.
 
 - **Layout Breakage on CDN Sites**: Added Brave-style static asset bypass for `.js`, `.css`, fonts, and images on multi-purpose CDNs like `cdnsolutions.media`. Layout assets are no longer blocked at host level, only explicit ad paths.
 
-- **In-Page Script Redirects (Judol)**: Silent `window.location` redirects to third-party ad/judol hosts are now blocked on the main frame without triggering blank pages.
+- **In-Page Script Redirects (Gambling)**: Silent `window.location` redirects to third-party ad/gambling hosts are now blocked on the main frame without triggering blank pages.
 
 - **Video Speed Stuck After Release**: Rewrote `cancelHold()` with deferred native setter restoration, prototype-chain fallback, and multi-video sweep to prevent playbackRate from staying stuck at 2x.
 
@@ -262,7 +301,7 @@ All notable changes to this project will be documented in this file.
 
 ### ✨ New Features
 
-- **Remote Adblock Engine**: Modular adblock with remote policy sync via Yue-AdBlock Strategy Center (<https://github.com/fazza-abiyyu/Yue-AdBlock>). Four policy profiles (Balanced, Aggressive, Minimal, Anti-Judol), dynamic filter updates without app rebuild, hash-based change detection to minimize bandwidth, and 6-hour cooldown sync on app open.
+- **Remote Adblock Engine**: Modular adblock with remote policy sync via Yue-AdBlock Strategy Center (<https://github.com/fazza-abiyyu/Yue-AdBlock>). Four policy profiles (Balanced, Aggressive, Minimal, Anti-Gambling), dynamic filter updates without app rebuild, hash-based change detection to minimize bandwidth, and 6-hour cooldown sync on app open.
 
 - **Three-Layer Adblock Architecture**: Strategy (BE policy/rules) → Rules (filter data) → Engine (native Android implementation with HostBlocker, CosmeticService, RedirectService).
 
@@ -398,7 +437,7 @@ All notable changes to this project will be documented in this file.
 
 - All download buttons now point to GitHub releases page
 
-- Removed "judol" / gambling references from marquee, adblock description, and statistics
+- Removed gambling references from marquee, adblock description, and statistics
 
 - Version display updated to 1.1.1
 

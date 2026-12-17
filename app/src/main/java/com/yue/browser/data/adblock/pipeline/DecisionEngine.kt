@@ -44,7 +44,11 @@ object DecisionEngine {
         val signalScores = policy.riskScoring.signalScores
 
         for (signal in signals) {
-            val baseScore = signalScores[signal.type.name] ?: 0
+            // Fallback to the legacy key so policies cached from older
+            // server versions (pre host-reports rename) still score.
+            val baseScore = signalScores[signal.type.name]
+                ?: (if (signal.type == SignalType.RISKY_KEYWORD) signalScores["JUDOL_KEYWORD"] else null)
+                ?: 0
             // Adjust confidence: if signal has confidence < 100, scale the score
             val adjustedScore = baseScore * signal.confidence / 100
             totalScore += adjustedScore

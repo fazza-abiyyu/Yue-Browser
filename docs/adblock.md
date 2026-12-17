@@ -23,7 +23,7 @@ Four profiles available, fetched from the Strategy Center:
 | **Balanced** | Default — blocks trackers and ads, allows non-intrusive formats |
 | **Aggressive** | Maximum blocking — includes all lists, skips redirects, blocks cookie banners |
 | **Minimal** | Lightweight — only blocks known malicious domains |
-| **Anti-Judol** | Specialized for gambling/blocking sites in Indonesian context |
+| **Strict** | Maximum blocking, specialized for risky sites in Indonesian context |
 
 ---
 

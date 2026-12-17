@@ -1,5 +1,7 @@
 package com.yue.browser.domain.repository
 
+import com.yue.browser.data.adblock.JudolPromptRequest
+import com.yue.browser.data.engine.ExternalAppPromptRequest
 import com.yue.browser.domain.model.BrowserTab
 import com.yue.browser.domain.model.TabGroup
 import kotlinx.coroutines.flow.StateFlow
@@ -8,6 +10,11 @@ interface TabRepository {
     val tabsFlow: StateFlow<List<BrowserTab>>
     val activeTabIndexFlow: StateFlow<Int>
     val groupsFlow: StateFlow<Map<String, TabGroup>>
+    val judolPromptFlow: StateFlow<JudolPromptRequest?>
+    val externalAppPromptFlow: StateFlow<ExternalAppPromptRequest?>
+
+    fun setJudolPrompt(request: JudolPromptRequest?)
+    fun setExternalAppPrompt(request: ExternalAppPromptRequest?)
     
     fun createGroup(name: String, colorIndex: Int, tabIds: List<String>): String
     fun addTabToGroup(tabId: String, groupId: String)

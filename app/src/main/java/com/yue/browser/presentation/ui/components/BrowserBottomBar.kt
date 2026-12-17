@@ -223,6 +223,9 @@ fun BrowserBottomBar(
                         val tabCount = tabs.count { it.isPrivate == activeTab.isPrivate }
                         Text(
                             text = tabCount.toString(),
+                            // Nudge 0.5dp left: the bold glyph's optical center sits
+                            // slightly right of the chip's geometric center.
+                            modifier = Modifier.offset(x = (-0.5).dp),
                             color = if (showTabSwitcher) accentColor else onBgColor,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,

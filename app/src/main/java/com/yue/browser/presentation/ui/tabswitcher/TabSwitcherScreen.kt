@@ -265,44 +265,48 @@ fun TabSwitcherScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    var showHeaderMenu by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(
-                            onClick = { showHeaderMenu = true },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = stringResource(R.string.settings),
-                                tint = if (isDark) Color.White else Color(0xFF1A1A1A)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showHeaderMenu,
-                            onDismissRequest = { showHeaderMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.tab_switcher_select)) },
-                                onClick = {
-                                    showHeaderMenu = false
-                                    isMultiSelectMode = true
-                                    selectedTabIds.clear()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.tab_switcher_close_all)) },
-                                onClick = {
-                                    showHeaderMenu = false
-                                    onCloseAll()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.settings)) },
-                                onClick = {
-                                    showHeaderMenu = false
-                                    onSettingsClick()
-                                }
-                            )
+                    // Jangan tampilkan menu ⋮ saat incognito terkunci — tidak ada gunanya,
+                    // dan mencegah kebocoran modal "Settings" dsb sebelum user autentikasi.
+                    if (!(showPrivateTabsOnly && isIncognitoLocked)) {
+                        var showHeaderMenu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(
+                                onClick = { showHeaderMenu = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.settings),
+                                    tint = if (isDark) Color.White else Color(0xFF1A1A1A)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showHeaderMenu,
+                                onDismissRequest = { showHeaderMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_switcher_select)) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        isMultiSelectMode = true
+                                        selectedTabIds.clear()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_switcher_close_all)) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        onCloseAll()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.settings)) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        onSettingsClick()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -366,6 +370,15 @@ fun TabSwitcherScreen(
                                 text = stringResource(R.string.tab_switcher_unlock),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        // Jalan keluar tanpa membuka incognito: pindah ke daftar tab normal.
+                        TextButton(onClick = { onPrivateToggle(false) }) {
+                            Text(
+                                text = stringResource(R.string.tab_switcher_open_normal),
+                                color = subTextColor,
+                                fontSize = 13.sp
                             )
                         }
                     }
