@@ -41,6 +41,13 @@ class TabRepositoryImpl(
         _externalAppPrompt.value = request
     }
 
+    internal val _sitePermissionPrompt = MutableStateFlow<com.yue.browser.data.engine.SitePermissionPromptRequest?>(null)
+    override val sitePermissionPromptFlow: StateFlow<com.yue.browser.data.engine.SitePermissionPromptRequest?> = _sitePermissionPrompt.asStateFlow()
+
+    override fun setSitePermissionPrompt(request: com.yue.browser.data.engine.SitePermissionPromptRequest?) {
+        _sitePermissionPrompt.value = request
+    }
+
     internal var appContext: Context? = null
 
     @Volatile
@@ -110,9 +117,10 @@ class TabRepositoryImpl(
         loadImmediately: Boolean,
         tabId: String?,
         title: String?,
-        parentTabId: String?
+        parentTabId: String?,
+        groupId: String?
     ) {
-        createNewTabInternal(context, url, isPrivate, onLanguageDetected, loadImmediately, tabId, title, parentTabId, skipAutoSave = false)
+        createNewTabInternal(context, url, isPrivate, onLanguageDetected, loadImmediately, tabId, title, parentTabId, groupId = groupId, skipAutoSave = false)
     }
 
     private fun createNewTabInternal(
@@ -124,6 +132,7 @@ class TabRepositoryImpl(
         tabId: String? = null,
         title: String? = null,
         parentTabId: String? = null,
+        groupId: String? = null,
         skipAutoSave: Boolean = false
     ) {
         this.appContext = context.applicationContext
@@ -166,6 +175,7 @@ class TabRepositoryImpl(
                 isPrivate = isPrivate,
                 thumbnail = null,
                 favicon = null,
+                groupId = groupId,
                 parentTabId = parentTabId,
                 hasEverNavigatedAway = isRealUrl
             )
@@ -318,6 +328,7 @@ class TabRepositoryImpl(
         pendingPopupActivation.remove(tabToClose.id)
         if (_judolPrompt.value?.tabId == tabToClose.id) _judolPrompt.value = null
         if (_externalAppPrompt.value?.tabId == tabToClose.id) _externalAppPrompt.value = null
+        if (_sitePermissionPrompt.value?.tabId == tabToClose.id) _sitePermissionPrompt.value = null
 
         // Destroy session tab yang akan ditutup
         try {
@@ -443,6 +454,7 @@ class TabRepositoryImpl(
     override fun closeAllTabs(context: android.content.Context?) {
         _judolPrompt.value = null
         _externalAppPrompt.value = null
+        _sitePermissionPrompt.value = null
         val currentList = _tabs.value
         val oldActiveIndex = _activeTabIndex.value
         val normalTabs = currentList.filter { !it.isPrivate }

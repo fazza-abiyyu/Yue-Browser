@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -51,8 +52,13 @@ import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import com.yue.browser.data.update.UpdateCheckResult
+import com.yue.browser.data.update.UpdateChecker
 import com.yue.browser.domain.model.BrowserSettings
 import com.yue.browser.presentation.BrowserViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.yue.browser.presentation.setHttpsOnlyModeEnabled
 import com.yue.browser.presentation.setDoNotTrackEnabled
 import com.yue.browser.presentation.setBlockThirdPartyCookiesEnabled
@@ -1369,6 +1375,9 @@ private fun AboutSectionContent(onOpenUrl: (String) -> Unit) {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
         } catch (_: Exception) { "1.0" }
     }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateCheckResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    val scope = rememberCoroutineScope()
 
     Column(
         modifier = Modifier
@@ -1384,13 +1393,39 @@ private fun AboutSectionContent(onOpenUrl: (String) -> Unit) {
             letterSpacing = (-0.5).sp
         )
 
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
 
-        Text(
-            text = stringResource(R.string.settings_about_version, versionName),
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = stringResource(R.string.settings_about_version, versionName),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(8.dp))
+            AboutUpdateButton(
+                label = stringResource(
+                    if (isCheckingUpdate) R.string.settings_about_checking_update
+                    else R.string.settings_about_check_update
+                ),
+                enabled = !isCheckingUpdate,
+                showProgress = isCheckingUpdate,
+                onClick = {
+                    if (!isCheckingUpdate) {
+                        isCheckingUpdate = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                UpdateChecker.checkForUpdate(versionName)
+                            }
+                            isCheckingUpdate = false
+                            updateCheckResult = result
+                        }
+                    }
+                }
+            )
+        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -1452,11 +1487,114 @@ private fun AboutSectionContent(onOpenUrl: (String) -> Unit) {
             )
         }
 
+        Spacer(Modifier.height(6.dp))
+
         Text(
             text = stringResource(R.string.settings_about_license),
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
             modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+        )
+    }
+
+    when (val result = updateCheckResult) {
+        is UpdateCheckResult.UpdateAvailable -> AlertDialog(
+            onDismissRequest = { updateCheckResult = null },
+            title = { Text(stringResource(R.string.settings_about_update_available_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.settings_about_update_available_message,
+                        result.latestVersion,
+                        versionName
+                    )
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    updateCheckResult = null
+                    onOpenUrl("https://github.com/fazza-abiyyu/Yue-Browser/releases/latest")
+                }) {
+                    Text(stringResource(R.string.settings_about_open_release))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { updateCheckResult = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+        is UpdateCheckResult.UpToDate -> AlertDialog(
+            onDismissRequest = { updateCheckResult = null },
+            title = { Text(stringResource(R.string.settings_about_up_to_date_title)) },
+            text = {
+                Text(stringResource(R.string.settings_about_up_to_date_message, result.latestVersion))
+            },
+            confirmButton = {
+                TextButton(onClick = { updateCheckResult = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+        UpdateCheckResult.Failed -> AlertDialog(
+            onDismissRequest = { updateCheckResult = null },
+            title = { Text(stringResource(R.string.settings_about_update_failed_title)) },
+            text = { Text(stringResource(R.string.settings_about_update_failed_message)) },
+            confirmButton = {
+                TextButton(onClick = { updateCheckResult = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+        null -> Unit
+    }
+}
+
+@Composable
+private fun AboutUpdateButton(
+    label: String,
+    enabled: Boolean,
+    showProgress: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val contentColor = if (enabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = modifier
+            .height(30.dp)
+            .clip(CircleShape)
+            .background(
+                if (enabled) colors.primary.copy(alpha = 0.10f)
+                else colors.surfaceVariant.copy(alpha = 0.5f)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp)
+    ) {
+        if (showProgress) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.5.dp,
+                color = contentColor
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = contentColor
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
     }
 }

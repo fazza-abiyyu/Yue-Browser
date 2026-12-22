@@ -304,7 +304,11 @@ fun GroupDetailOverlay(
                                 textColor = textColor,
                                 onTabSelect = onTabSelect,
                                 onTabClose = { onTabClose(originalIndex) },
-                                groupColor = groupColor
+                                groupColor = groupColor,
+                                // Long-press drag (reorder / drop ke "Pindah ke Tab Utama") ambil alih
+                                swipeToDismissEnabled = draggedTabId == null,
+                                // Di detail grup, border cuma muncul saat tab aktif
+                                alwaysShowGroupBorder = false
                             )
                         }
                     }

@@ -46,6 +46,9 @@ object TabSessionCallbackHelper {
             session.externalAppPromptCallback = { request ->
                 repository._externalAppPrompt.value = request
             }
+            session.sitePermissionPromptCallback = { request ->
+                repository._sitePermissionPrompt.value = request
+            }
             session.requestCloseCallback = {
                 try {
                     val currentList = repository._tabs.value

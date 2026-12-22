@@ -2,6 +2,7 @@ package com.yue.browser.domain.repository
 
 import com.yue.browser.data.adblock.JudolPromptRequest
 import com.yue.browser.data.engine.ExternalAppPromptRequest
+import com.yue.browser.data.engine.SitePermissionPromptRequest
 import com.yue.browser.domain.model.BrowserTab
 import com.yue.browser.domain.model.TabGroup
 import kotlinx.coroutines.flow.StateFlow
@@ -12,9 +13,11 @@ interface TabRepository {
     val groupsFlow: StateFlow<Map<String, TabGroup>>
     val judolPromptFlow: StateFlow<JudolPromptRequest?>
     val externalAppPromptFlow: StateFlow<ExternalAppPromptRequest?>
+    val sitePermissionPromptFlow: StateFlow<SitePermissionPromptRequest?>
 
     fun setJudolPrompt(request: JudolPromptRequest?)
     fun setExternalAppPrompt(request: ExternalAppPromptRequest?)
+    fun setSitePermissionPrompt(request: SitePermissionPromptRequest?)
     
     fun createGroup(name: String, colorIndex: Int, tabIds: List<String>): String
     fun addTabToGroup(tabId: String, groupId: String)
@@ -32,7 +35,8 @@ interface TabRepository {
         loadImmediately: Boolean = true,
         tabId: String? = null,
         title: String? = null,
-        parentTabId: String? = null
+        parentTabId: String? = null,
+        groupId: String? = null
     )
     fun createNewTabWithWebView(
         context: android.content.Context,

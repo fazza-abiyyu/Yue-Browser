@@ -231,36 +231,62 @@ class SystemWebChromeClient(
         }
 
         if (needToAskCamera || needToAskMic) {
-            // Show dialog to ask
-            mainHandler.post {
-                val message = StringBuilder("$cleanHost wants to access your:\n")
-                if (needToAskCamera) message.append("- Camera\n")
-                if (needToAskMic) message.append("- Microphone\n")
-
-                android.app.AlertDialog.Builder(activity)
-                    .setTitle("Site Permission Request")
-                    .setMessage(message.toString().trim())
-                    .setPositiveButton("Allow") { _, _ ->
-                        if (wantsCamera) settingsRepository.setSitePermission(cleanHost, "camera", true)
-                        if (wantsMic) settingsRepository.setSitePermission(cleanHost, "microphone", true)
-                        checkAndRequestSystemPermissions(activity, request, wantsCamera, wantsMic)
-                    }
-                    .setNegativeButton("Block") { _, _ ->
-                        if (wantsCamera) settingsRepository.setSitePermission(cleanHost, "camera", false)
-                        if (wantsMic) settingsRepository.setSitePermission(cleanHost, "microphone", false)
-                        request.deny()
-                    }
-                    .setNeutralButton("Cancel") { _, _ ->
-                        request.deny()
-                    }
-                    .setCancelable(false)
-                    .show()
+            val requested = buildList {
+                if (needToAskCamera) add(SitePermissionKind.CAMERA)
+                if (needToAskMic) add(SitePermissionKind.MICROPHONE)
             }
+            emitSitePermissionPrompt(
+                host = cleanHost,
+                origin = origin,
+                permissions = requested,
+                onAllow = {
+                    if (wantsCamera) settingsRepository.setSitePermission(cleanHost, "camera", true)
+                    if (wantsMic) settingsRepository.setSitePermission(cleanHost, "microphone", true)
+                    checkAndRequestSystemPermissions(activity, request, wantsCamera, wantsMic)
+                },
+                onBlock = {
+                    if (wantsCamera) settingsRepository.setSitePermission(cleanHost, "camera", false)
+                    if (wantsMic) settingsRepository.setSitePermission(cleanHost, "microphone", false)
+                    request.deny()
+                },
+                onCancel = {
+                    request.deny()
+                }
+            )
         } else {
             val shouldGrantCamera = wantsCamera && cameraGranted == true
             val shouldGrantMic = wantsMic && micGranted == true
             checkAndRequestSystemPermissions(activity, request, shouldGrantCamera, shouldGrantMic)
         }
+    }
+
+    /**
+     * Emit a site-permission prompt to the Compose UI layer. If no UI callback
+     * is wired (e.g. session torn down), the request is canceled immediately.
+     */
+    private fun emitSitePermissionPrompt(
+        host: String,
+        origin: String,
+        permissions: List<SitePermissionKind>,
+        onAllow: () -> Unit,
+        onBlock: () -> Unit,
+        onCancel: () -> Unit
+    ) {
+        val callback = session.sitePermissionPromptCallback
+        if (callback == null) {
+            onCancel()
+            return
+        }
+        val request = SitePermissionPromptRequest(
+            tabId = session.id,
+            host = host,
+            origin = origin,
+            permissions = permissions,
+            onAllow = onAllow,
+            onBlock = onBlock,
+            onCancel = onCancel
+        )
+        mainHandler.post { callback(request) }
     }
 
     private fun checkAndRequestSystemPermissions(
@@ -371,27 +397,25 @@ class SystemWebChromeClient(
 
         if (locationGranted == null) {
             android.util.Log.d(TAG_LOC, "No site rule for $cleanHost — showing user dialog")
-            mainHandler.post {
-                android.app.AlertDialog.Builder(activity)
-                    .setTitle("Site Permission Request")
-                    .setMessage("$cleanHost wants to access your Location.")
-                    .setPositiveButton("Allow") { _, _ ->
-                        android.util.Log.i(TAG_LOC, "User ALLOW $cleanHost → requesting Android location permission")
-                        settingsRepository.setSitePermission(cleanHost, "location", true)
-                        checkAndRequestLocationSystemPermission(activity, origin, callback)
-                    }
-                    .setNegativeButton("Block") { _, _ ->
-                        android.util.Log.i(TAG_LOC, "User BLOCK $cleanHost")
-                        settingsRepository.setSitePermission(cleanHost, "location", false)
-                        callback.invoke(origin, false, false)
-                    }
-                    .setNeutralButton("Cancel") { _, _ ->
-                        android.util.Log.i(TAG_LOC, "User CANCEL $cleanHost")
-                        callback.invoke(origin, false, false)
-                    }
-                    .setCancelable(false)
-                    .show()
-            }
+            emitSitePermissionPrompt(
+                host = cleanHost,
+                origin = origin,
+                permissions = listOf(SitePermissionKind.LOCATION),
+                onAllow = {
+                    android.util.Log.i(TAG_LOC, "User ALLOW $cleanHost → requesting Android location permission")
+                    settingsRepository.setSitePermission(cleanHost, "location", true)
+                    checkAndRequestLocationSystemPermission(activity, origin, callback)
+                },
+                onBlock = {
+                    android.util.Log.i(TAG_LOC, "User BLOCK $cleanHost")
+                    settingsRepository.setSitePermission(cleanHost, "location", false)
+                    callback.invoke(origin, false, false)
+                },
+                onCancel = {
+                    android.util.Log.i(TAG_LOC, "User CANCEL $cleanHost")
+                    callback.invoke(origin, false, false)
+                }
+            )
         } else {
             android.util.Log.d(TAG_LOC, "Site already allowed $cleanHost → checking Android permission")
             checkAndRequestLocationSystemPermission(activity, origin, callback)

@@ -3,6 +3,7 @@ package com.yue.browser.presentation.ui.tabswitcher
 import com.yue.browser.presentation.ui.*
 
 import com.yue.browser.R
+import com.yue.browser.BuildConfig
 import com.yue.browser.presentation.theme.DarkPill
 import com.yue.browser.presentation.theme.yueColors
 import androidx.compose.animation.AnimatedVisibility
@@ -121,6 +122,7 @@ fun TabSwitcherScreen(
     var showMoveToGroupForTabId by remember { mutableStateOf<String?>(null) }
 
     var draggedTabId by remember { mutableStateOf<String?>(null) }
+    var longPressTabId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var touchPosition by remember { mutableStateOf(Offset.Zero) }
     var showInactiveExpanded by remember { mutableStateOf(false) }
@@ -144,10 +146,22 @@ fun TabSwitcherScreen(
             }
     }
 
-    val switcherItems = remember(filteredTabsWithIndex, groups) {
+    // Tab idle > 21 hari dianggap "diarsipkan": hanya muncul di banner archive,
+    // tidak ikut di list normal (eksklusif, bukan mirror).
+    // Build debug memakai threshold pendek supaya fitur bisa diuji tanpa menunggu 21 hari.
+    // 2 menit: cukup longgar untuk alur multi-langkah (grup, dialog) tapi tetap cepat dibuktikan.
+    val thresholdMs = if (BuildConfig.DEBUG) 30L * 60 * 1000 else 21L * 24 * 60 * 60 * 1000
+    val currentTime = System.currentTimeMillis()
+    val inactiveTabIds = filteredTabsWithIndex
+        .filter { (_, tab) -> currentTime - tab.lastAccessed > thresholdMs }
+        .mapTo(mutableSetOf()) { it.second.id }
+    val inactiveTabs = filteredTabsWithIndex.filter { it.second.id in inactiveTabIds }
+    val activeTabsWithIndex = filteredTabsWithIndex.filter { it.second.id !in inactiveTabIds }
+
+    val switcherItems = remember(activeTabsWithIndex, groups) {
         val list = mutableListOf<SwitcherItem>()
         val seenGroups = mutableSetOf<String>()
-        filteredTabsWithIndex.forEach { (originalIndex, tab) ->
+        activeTabsWithIndex.forEach { (originalIndex, tab) ->
             val gId = tab.groupId
             if (gId == null) {
                 list.add(SwitcherItem.StandaloneTab(originalIndex, tab))
@@ -156,7 +170,7 @@ fun TabSwitcherScreen(
                     seenGroups.add(gId)
                     val group = groups[gId]
                     if (group != null) {
-                        val groupTabs = filteredTabsWithIndex.filter { it.second.groupId == gId }
+                        val groupTabs = activeTabsWithIndex.filter { it.second.groupId == gId }
                         list.add(SwitcherItem.TabGroupItem(gId, group, groupTabs))
                     } else {
                         list.add(SwitcherItem.StandaloneTab(originalIndex, tab))
@@ -449,12 +463,6 @@ fun TabSwitcherScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                val thresholdMs = 21L * 24 * 60 * 60 * 1000
-                val currentTime = System.currentTimeMillis()
-                val inactiveTabs = filteredTabsWithIndex.filter { (_, tab) ->
-                    currentTime - tab.lastAccessed > thresholdMs
-                }
-
                 if (inactiveTabs.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -593,7 +601,13 @@ fun TabSwitcherScreen(
                                                 showInactiveExpanded = false
                                                 onTabSelect(idx)
                                             },
-                                            onTabClose = { onTabClose(originalIndex) }
+                                            onTabClose = { onTabClose(originalIndex) },
+                                            groupColor = tab.groupId
+                                                ?.let { gId -> groups[gId] }
+                                                ?.let { GroupColors.getOrNull(it.colorIndex) ?: Color.Blue },
+                                            // Tab archive standalone tanpa border; cuma anggota grup
+                                            // yang punya border warna grup.
+                                            standaloneBorderEnabled = false
                                         )
                                     }
                                 }
@@ -604,7 +618,7 @@ fun TabSwitcherScreen(
                     Spacer(modifier = Modifier.height(16.dp))
                 }
 
-                if (switcherItems.isEmpty() && searchQuery.isNotBlank()) {
+                if (switcherItems.isEmpty() && inactiveTabs.isEmpty() && searchQuery.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -613,6 +627,20 @@ fun TabSwitcherScreen(
                     ) {
                         Text(
                             text = stringResource(R.string.tab_switcher_no_results, searchQuery),
+                            color = subTextColor,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else if (switcherItems.isEmpty() && inactiveTabs.isNotEmpty() && searchQuery.isBlank()) {
+                    // Semua tab sudah dipindah ke archive (idle > 21 hari)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tab_switcher_all_archived),
                             color = subTextColor,
                             fontSize = 14.sp
                         )
@@ -666,6 +694,8 @@ fun TabSwitcherScreen(
                                                         onDragStart = { _ ->
                                                             hasPassedThreshold = false
                                                             accumulatedDrag = Offset.Zero
+                                                            // Tandai long-press aktif supaya swipe-dismiss di TabCard mati
+                                                            longPressTabId = tabId
                                                         },
                                                         onDragEnd = {
                                                             if (hasPassedThreshold) {
@@ -681,10 +711,12 @@ fun TabSwitcherScreen(
                                                             } else {
                                                                 showContextMenuForTabId = tabId
                                                             }
+                                                            longPressTabId = null
                                                             draggedTabId = null
                                                             onDragStateChanged(false)
                                                         },
                                                         onDragCancel = {
+                                                            longPressTabId = null
                                                             draggedTabId = null
                                                             onDragStateChanged(false)
                                                         },
@@ -729,7 +761,8 @@ fun TabSwitcherScreen(
                                                     onTabSelect(idx)
                                                 }
                                             },
-                                            onTabClose = { onTabClose(item.originalIndex) }
+                                            onTabClose = { onTabClose(item.originalIndex) },
+                                            swipeToDismissEnabled = longPressTabId == null && draggedTabId == null
                                         )
 
                                         if (isMultiSelectMode) {
@@ -834,7 +867,7 @@ fun TabSwitcherScreen(
             activeDetailGroupId = activeDetailGroupId,
             onActiveDetailGroupIdChange = { activeDetailGroupId = it },
             groups = groups,
-            filteredTabsWithIndex = filteredTabsWithIndex,
+            filteredTabsWithIndex = activeTabsWithIndex,
             lockedTabIds = lockedTabIds,
             activeTabIndex = activeTabIndex,
             isDark = isDark,

@@ -14,8 +14,8 @@ android {
         applicationId = "com.yue.browser"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.1.15"
+        versionCode = 23
+        versionName = "1.1.16"
 
         buildConfigField("String", "ADBLOCK_BASE_URL", "\"https://yue.v-va.cc\"")
         buildConfigField("String", "ADBLOCK_DEVICE_IP", "\"https://yue.v-va.cc\"")

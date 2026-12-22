@@ -419,9 +419,10 @@
     <string name="tab_switcher_open_normal">Switch to normal tabs</string>
     <string name="tab_switcher_search_placeholder">Search tabs or site address</string>
     <string name="tab_switcher_inactive_count">(%1$d) inactive items</string>
-    <string name="tab_switcher_inactive_subtitle">Unused or duplicate tabs and groups</string>
+    <string name="tab_switcher_inactive_subtitle">Tabs idle for more than 21 days</string>
     <string name="tab_switcher_close_inactive">Close inactive tabs</string>
     <string name="tab_switcher_no_results">No tabs found for \"%1$s\"</string>
+    <string name="tab_switcher_all_archived">All tabs are archived</string>
     <string name="tab_switcher_edit_group">Edit Name &amp; Color</string>
     <string name="tab_switcher_delete_group">Delete Group</string>
     <string name="tab_switcher_move_to_main">Move to Main Tabs</string>
@@ -598,6 +599,15 @@
     <string name="settings_about_website">Website</string>
     <string name="settings_about_github">GitHub Repository</string>
     <string name="settings_about_license">Open Source — Apache 2.0 License</string>
+    <string name="settings_about_check_update">Check update</string>
+    <string name="settings_about_checking_update">Checking…</string>
+    <string name="settings_about_update_available_title">Update available</string>
+    <string name="settings_about_update_available_message">Version %1$s is available. You are using version %2$s.</string>
+    <string name="settings_about_up_to_date_title">You\'re up to date</string>
+    <string name="settings_about_up_to_date_message">You are using the latest version (%1$s).</string>
+    <string name="settings_about_update_failed_title">Update check failed</string>
+    <string name="settings_about_update_failed_message">Could not reach GitHub. Check your connection and try again.</string>
+    <string name="settings_about_open_release">Open release</string>
 
     <!-- IP Checker Screen -->
     <string name="ip_checker_title">IP &amp; DNS Checker</string>
@@ -673,5 +683,11 @@
     <string name="permission_location">Location</string>
     <string name="permission_camera">Camera</string>
     <string name="permission_microphone">Microphone</string>
+    <string name="site_permission_prompt_title">Site permission request</string>
+    <string name="site_permission_prompt_body">This site is requesting access to:</string>
+    <string name="site_permission_prompt_remember_note">Your choice is saved for this site. You can change it later in Site Permissions.</string>
+    <string name="site_permission_prompt_allow">Allow</string>
+    <string name="site_permission_prompt_block">Block</string>
+    <string name="site_permission_prompt_cancel">Cancel</string>
     <string name="permission_clear_all">Clear All</string>
 </resources>

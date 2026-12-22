@@ -161,6 +161,9 @@ class SystemWebViewSession(
     /** Emits a pending external-app prompt (null = clear) for the themed Compose modal. */
     var externalAppPromptCallback: ((ExternalAppPromptRequest?) -> Unit)? = null
 
+    /** Emits a pending camera/mic/location prompt (null = clear) for the themed Compose modal. */
+    var sitePermissionPromptCallback: ((SitePermissionPromptRequest?) -> Unit)? = null
+
     // Track ad redirect URLs to skip on back navigation
     private val skippedRedirectUrls = mutableSetOf<String>()
 

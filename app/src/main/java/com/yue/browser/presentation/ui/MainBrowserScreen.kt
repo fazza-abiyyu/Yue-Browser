@@ -43,6 +43,8 @@ import com.yue.browser.presentation.ui.components.MenuDrawerSheet
 import com.yue.browser.presentation.ui.components.WelcomeScreen
 import com.yue.browser.presentation.ui.components.JudolPromptDialog
 import com.yue.browser.presentation.ui.components.ExternalAppPromptDialog
+import com.yue.browser.presentation.ui.components.SitePermissionPromptDialog
+import com.yue.browser.data.engine.SitePermissionDecision
 import com.yue.browser.presentation.ui.components.SiteSettingsDialog
 import com.yue.browser.presentation.ui.components.TopTranslateBar
 import com.yue.browser.presentation.ui.components.SearchOverlay
@@ -104,6 +106,7 @@ fun MainBrowserScreen(
     val findInPageResult by viewModel.findInPageResult.collectAsState()
     val judolPrompt by viewModel.judolPrompt.collectAsState()
     val externalAppPrompt by viewModel.externalAppPrompt.collectAsState()
+    val sitePermissionPrompt by viewModel.sitePermissionPrompt.collectAsState()
     val scope = rememberCoroutineScope()
 
     val lockedTabIds by remember(tabs, settings.lockedDomains, settings.webLockAutoLockTimeout) {
@@ -572,11 +575,10 @@ fun MainBrowserScreen(
                 onDeleteGroup = { groupId -> viewModel.deleteGroup(groupId) },
                 onMoveTab = { from, to -> viewModel.moveTab(from, to) },
                 onCreateTabInGroup = { gId ->
-                    viewModel.createNewTab(context, "yue://newtab", isPrivate = showPrivateTabsOnly)
-                    val lastTab = viewModel.tabs.value.lastOrNull()
-                    if (lastTab != null) {
-                        viewModel.addTabToGroup(lastTab.id, gId)
-                    }
+                    // Langsung buat tab dengan groupId — jangan pakai lastOrNull() karena
+                    // tab baru disisipkan setelah tab aktif (bukan di akhir list), jadi
+                    // lastOrNull() bisa malah mengambil tab standalone yang sudah ada.
+                    viewModel.createNewTab(context, "yue://newtab", isPrivate = showPrivateTabsOnly, groupId = gId)
                     showTabSwitcher = false
                 },
                 onPrivateToggle = { isPrivate ->
@@ -875,6 +877,15 @@ fun MainBrowserScreen(
                 request = request,
                 onConfirm = { viewModel.resolveExternalAppPrompt(confirmed = true) },
                 onCancel = { viewModel.resolveExternalAppPrompt(confirmed = false) },
+            )
+        }
+
+        sitePermissionPrompt?.takeIf { it.tabId == activeTab.id }?.let { request ->
+            SitePermissionPromptDialog(
+                request = request,
+                onAllow = { viewModel.resolveSitePermissionPrompt(SitePermissionDecision.ALLOW) },
+                onBlock = { viewModel.resolveSitePermissionPrompt(SitePermissionDecision.BLOCK) },
+                onCancel = { viewModel.resolveSitePermissionPrompt(SitePermissionDecision.CANCEL) },
             )
         }
 

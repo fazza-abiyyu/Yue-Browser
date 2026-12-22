@@ -444,7 +444,10 @@ fun TabCard(
     onTabSelect: (Int) -> Unit,
     onTabClose: () -> Unit,
     modifier: Modifier = Modifier,
-    groupColor: Color? = null
+    groupColor: Color? = null,
+    swipeToDismissEnabled: Boolean = true,
+    standaloneBorderEnabled: Boolean = true,
+    alwaysShowGroupBorder: Boolean = true
 ) {
     val isStart = tab.url == "yue://newtab" || tab.url.isBlank()
     val accentNormal = Color(0xFFEC4899)
@@ -455,7 +458,14 @@ fun TabCard(
     val density = LocalDensity.current
     val borderNeeded = isActive || isHovered
     val borderWidth = if (borderNeeded) 2.dp else 0.8.dp
-    val borderColor = if (borderNeeded) activeBorderColor else cardOutlineColor
+    // Tab anggota grup: border penuh warna grup (tipis, sama seperti kartu grup)
+    // walau sedang di archive — biar identitas grupnya tetap kelihatan.
+    val borderColor = when {
+        borderNeeded -> activeBorderColor
+        groupColor != null -> if (alwaysShowGroupBorder) groupColor else Color.Transparent
+        standaloneBorderEnabled -> cardOutlineColor
+        else -> Color.Transparent
+    }
 
     val offsetX = remember { Animatable(0f) }
     var isDismissed by remember { mutableStateOf(false) }
@@ -473,23 +483,28 @@ fun TabCard(
             .fillMaxWidth()
             .aspectRatio(1f / 1.2f)
             .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        val threshold = with(density) { 50.dp.toPx() }
-                        scope.launch {
-                            if (abs(offsetX.value) > threshold) {
-                                isDismissed = true
-                            } else {
-                                offsetX.animateTo(0f, tween(durationMillis = 200))
+            // Saat long-press aktif (drag-to-group / drag di detail grup), swipe-dismiss
+            // harus mati — kalau tidak, gesture horizontal anak ini mencuri event dari
+            // detectDragGesturesAfterLongPress milik induk dan malah menutup tab.
+            .pointerInput(swipeToDismissEnabled) {
+                if (swipeToDismissEnabled) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            val threshold = with(density) { 50.dp.toPx() }
+                            scope.launch {
+                                if (abs(offsetX.value) > threshold) {
+                                    isDismissed = true
+                                } else {
+                                    offsetX.animateTo(0f, tween(durationMillis = 200))
+                                }
                             }
                         }
+                    ) { change, dragAmount ->
+                        scope.launch {
+                            offsetX.snapTo(offsetX.value + dragAmount)
+                        }
+                        change.consume()
                     }
-                ) { change, dragAmount ->
-                    scope.launch {
-                        offsetX.snapTo(offsetX.value + dragAmount)
-                    }
-                    change.consume()
                 }
             }
     ) {

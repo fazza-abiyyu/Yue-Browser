@@ -55,6 +55,7 @@ class BrowserViewModel(
     val tabs: StateFlow<List<BrowserTab>> = tabRepository.tabsFlow
     val judolPrompt: StateFlow<com.yue.browser.data.adblock.JudolPromptRequest?> = tabRepository.judolPromptFlow
     val externalAppPrompt: StateFlow<com.yue.browser.data.engine.ExternalAppPromptRequest?> = tabRepository.externalAppPromptFlow
+    val sitePermissionPrompt: StateFlow<com.yue.browser.data.engine.SitePermissionPromptRequest?> = tabRepository.sitePermissionPromptFlow
     val activeTabIndex: StateFlow<Int> = tabRepository.activeTabIndexFlow
     val groups: StateFlow<Map<String, TabGroup>> = tabRepository.groupsFlow
     val settings: StateFlow<BrowserSettings> = settingsRepository.settingsFlow
@@ -171,9 +172,9 @@ class BrowserViewModel(
         settingsRepository.setFirstRunCompleted()
     }
 
-    fun createNewTab(context: android.content.Context, initialUrl: String, isPrivate: Boolean = false) {
+    fun createNewTab(context: android.content.Context, initialUrl: String, isPrivate: Boolean = false, groupId: String? = null) {
         lastClosedTab.value = null
-        tabRepository.createNewTab(context, initialUrl, isPrivate)
+        tabRepository.createNewTab(context, initialUrl, isPrivate, groupId = groupId)
         tabs.value.lastOrNull()?.let { tab ->
             configureTabSession(tab, settings.value)
         }
@@ -382,6 +383,16 @@ class BrowserViewModel(
         val request = tabRepository.externalAppPromptFlow.value ?: return
         tabRepository.setExternalAppPrompt(null)
         if (confirmed) request.onConfirm() else request.onCancel()
+    }
+
+    fun resolveSitePermissionPrompt(decision: com.yue.browser.data.engine.SitePermissionDecision) {
+        val request = tabRepository.sitePermissionPromptFlow.value ?: return
+        tabRepository.setSitePermissionPrompt(null)
+        when (decision) {
+            com.yue.browser.data.engine.SitePermissionDecision.ALLOW -> request.onAllow()
+            com.yue.browser.data.engine.SitePermissionDecision.BLOCK -> request.onBlock()
+            com.yue.browser.data.engine.SitePermissionDecision.CANCEL -> request.onCancel()
+        }
     }
 
     fun setJudolContentScanEnabled(enabled: Boolean) {

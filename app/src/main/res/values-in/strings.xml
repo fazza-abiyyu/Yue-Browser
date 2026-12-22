@@ -419,9 +419,10 @@
     <string name="tab_switcher_open_normal">Buka tab biasa</string>
     <string name="tab_switcher_search_placeholder">Cari tab atau alamat situs</string>
     <string name="tab_switcher_inactive_count">(%1$d) item tidak aktif</string>
-    <string name="tab_switcher_inactive_subtitle">Tab dan grup yang tidak terpakai atau duplikat</string>
+    <string name="tab_switcher_inactive_subtitle">Tab yang menganggur lebih dari 21 hari</string>
     <string name="tab_switcher_close_inactive">Tutup tab tidak aktif</string>
     <string name="tab_switcher_no_results">Tidak menemukan tab dengan \"%1$s\"</string>
+    <string name="tab_switcher_all_archived">Semua tab sudah diarsipkan</string>
     <string name="tab_switcher_edit_group">Ubah Nama dan Warna</string>
     <string name="tab_switcher_delete_group">Hapus Grup</string>
     <string name="tab_switcher_move_to_main">Keluarkan ke Tab Utama</string>
@@ -597,6 +598,15 @@
     <string name="settings_about_website">Situs Web</string>
     <string name="settings_about_github">Repositori GitHub</string>
     <string name="settings_about_license">Sumber Terbuka — Lisensi Apache 2.0</string>
+    <string name="settings_about_check_update">Cek update</string>
+    <string name="settings_about_checking_update">Mengecek…</string>
+    <string name="settings_about_update_available_title">Pembaruan tersedia</string>
+    <string name="settings_about_update_available_message">Versi %1$s tersedia. Kamu memakai versi %2$s.</string>
+    <string name="settings_about_up_to_date_title">Sudah versi terbaru</string>
+    <string name="settings_about_up_to_date_message">Kamu memakai versi terbaru (%1$s).</string>
+    <string name="settings_about_update_failed_title">Gagal cek pembaruan</string>
+    <string name="settings_about_update_failed_message">Tidak bisa terhubung ke GitHub. Cek koneksi lalu coba lagi.</string>
+    <string name="settings_about_open_release">Buka rilis</string>
 
     <!-- IP Checker Screen -->
     <string name="ip_checker_title">Pemeriksa IP &amp; DNS</string>
@@ -672,5 +682,11 @@
     <string name="permission_location">Lokasi</string>
     <string name="permission_camera">Kamera</string>
     <string name="permission_microphone">Mikrofon</string>
+    <string name="site_permission_prompt_title">Permintaan izin situs</string>
+    <string name="site_permission_prompt_body">Situs ini meminta akses ke:</string>
+    <string name="site_permission_prompt_remember_note">Pilihanmu disimpan untuk situs ini. Kamu bisa mengubahnya nanti di Izin Akses Situs.</string>
+    <string name="site_permission_prompt_allow">Izinkan</string>
+    <string name="site_permission_prompt_block">Blokir</string>
+    <string name="site_permission_prompt_cancel">Batal</string>
     <string name="permission_clear_all">Hapus Semua</string>
 </resources>

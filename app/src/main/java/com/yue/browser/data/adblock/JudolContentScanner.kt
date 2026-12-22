@@ -199,6 +199,34 @@ object JudolContentScanner {
             signals += "TRANSACTIONAL_PHRASES"
         }
 
+        // Cloaked spin-wheel prelander: a brand-domain page (e.g. "TOKYO88")
+        // with no gambling keywords at all, just "Roda Keberuntungan / Spin /
+        // CLAIM / Hadiah / x5000" and a hidden redirect link. Brand token from
+        // the title must also appear in the host (tokyo88 → landrtokyo88.com)
+        // so legitimate promo wheels on unrelated sites do not trip this.
+        // Patterns cover all Yue target languages (ID/MS/EN/ZH/TH/VI/MY).
+        val wheelPhrase = Regex(
+            """roda\s+(keberuntungan|tuah|nasib)|\bputar\s+(roda|spin)|\bspin\s+(sekarang|gratis|wheel|to\s+win|untuk\s+menang)""" +
+                """|\blucky\s+(spin|wheel)\b|\bprize\s+wheel\b|\bspin\s+the\s+wheel\b|\bwheel\s+of\s+fortune\b|\bfortune\s+wheel\b""" +
+                """|幸[运運](?:转|轉)?(?:盘|盤)|(?:转|轉)(?:盘|盤)|抽[奖獎](?:转|轉)?(?:盘|盤)?""" +
+                """|วงล้อ(?:นำโชค|โชคดี|เสี่ยงโชค|มหาโชค)?|หมุน(?:วงล้อ|ฟรี|เลย)""" +
+                """|vòng\s*quay(?:\s*may\s*mắn|\s*thưởng)?|quay\s*(?:ngay|thưởng|miễn\s*phí|số\s*may\s*mắn)""" +
+                """|ကံကြမ္မာဘီး|ဘီးလှည့်|ကံစမ်းဘီး""",
+        ).containsMatchIn(allText)
+        val wheelRewardCta = Regex(
+            """\b(claim|klaim|reward|prize|bonus|hadiah|gratis|menang|menangkan|percuma|jackpot|free)\b|\bx\d{3,}\b""" +
+                """|领[取奖獎]|領[取獎]|奖励|獎勵|奖金|獎金|红包|紅包|免费|免費|中奖|中獎|[赢贏]|大奖|大獎|彩金""" +
+                """|รับ(?:รางวัล|เครดิต|โบนัส|ฟรี)|รางวัล|โบนัส|ฟรี|ชนะ|แจ็คพอต""" +
+                """|nhận(?:\s*thưởng)?|phần\s*thưởng|tiền\s*thưởng|miễn\s*phí|trúng(?:\s*thưởng)?|thắng""" +
+                """|ဆုလာဘ်|ဆုကြေး|ဆွတ်ခူး|ဘောနပ်စ်|အခမဲ့|အောင်မြင်|ရယူ""",
+        ).containsMatchIn(allText)
+        val titleBrand = Regex("""\b[a-z]{3,}\d{2,}\b""")
+            .find(features.title.lowercase(Locale.US))?.value
+        val brandInHost = titleBrand != null && cleanCurrentHost.contains(titleBrand)
+        if (wheelPhrase && wheelRewardCta && brandInHost) {
+            signals += "SPIN_WHEEL_GATE"
+        }
+
         val headingText = (features.title + " " + features.headings.joinToString(" ")).lowercase(Locale.US)
         val headingModerateHits = moderateKeywords.count { it.isNotBlank() && headingText.contains(it.lowercase(Locale.US)) }
         val keywordStuffing = headingModerateHits >= 2 || strictHits > 0 && headingText.isNotBlank() &&
@@ -276,6 +304,7 @@ object JudolContentScanner {
         if (keywordStuffing) judolScore += 8
         if ("FLOATING_CS" in signals) judolScore += 4
         if ("PROVIDER_PROMO" in signals) judolScore += 4
+        if ("SPIN_WHEEL_GATE" in signals) judolScore += 45
         if (directMemberGate) judolScore += gamblingContextSignals * 8
         judolScore = judolScore.coerceIn(0, 100)
 
@@ -290,6 +319,7 @@ object JudolContentScanner {
 
         val shouldPrompt = when {
             editorialStrong && transactional == 0 -> false
+            "SPIN_WHEEL_GATE" in signals -> true
             transactional >= 2 && (strictHits > 0 || moderateHits >= 2 || outboundJudolLinks >= 1) -> true
             transactional >= 3 -> true
             transactional >= 1 && outboundJudolLinks >= 2 && (strictHits > 0 || moderateHits >= 2) -> true
