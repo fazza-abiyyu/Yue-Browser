@@ -499,13 +499,14 @@ class SettingsRepositoryImpl : SettingsRepository {
     override fun addBlockedCssSelector(host: String, selector: String) {
         val cleanDomain = host.removePrefix("www.").trim()
         val current = _settings.value.blockedCssSelectors.toMutableMap()
-        val existing = current[cleanDomain]?.toMutableList() ?: mutableListOf()
+        val existing = current.remove(cleanDomain)?.toMutableList() ?: mutableListOf()
         if (!existing.contains(selector)) {
             existing.add(selector)
-            current[cleanDomain] = existing
-            _settings.value = _settings.value.copy(blockedCssSelectors = current)
-            saveSettings()
         }
+        // Re-insert to move domain to the end so it becomes the most recently updated.
+        current[cleanDomain] = existing
+        _settings.value = _settings.value.copy(blockedCssSelectors = current)
+        saveSettings()
     }
 
     override fun removeBlockedCssSelector(host: String, selector: String) {

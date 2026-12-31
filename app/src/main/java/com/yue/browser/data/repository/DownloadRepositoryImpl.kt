@@ -475,6 +475,53 @@ class DownloadRepositoryImpl : DownloadRepository {
         return null
     }
 
+    private fun normalizeMimeType(mimeType: String?): String? {
+        if (mimeType.isNullOrBlank()) return null
+        // Strip parameters like "; charset=utf-8" and normalize case.
+        val clean = mimeType.substringBefore(';').trim().lowercase(java.util.Locale.US)
+        return clean.ifBlank { null }
+    }
+
+    private fun extensionFromMimeType(mimeType: String?): String? {
+        val clean = normalizeMimeType(mimeType) ?: return null
+        if (clean == "application/octet-stream" || clean == "binary/octet-stream") return null
+
+        // Manual map for common types where MimeTypeMap is incomplete or inconsistent.
+        val manual = when (clean) {
+            "image/jpeg", "image/jpg", "image/pjpeg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/avif" -> "avif"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            "image/svg+xml" -> "svg"
+            "image/bmp", "image/x-ms-bmp" -> "bmp"
+            "image/x-icon", "image/vnd.microsoft.icon" -> "ico"
+            "audio/mpeg", "audio/mp3" -> "mp3"
+            "audio/mp4", "audio/m4a" -> "m4a"
+            "audio/ogg" -> "ogg"
+            "audio/wav", "audio/x-wav" -> "wav"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/quicktime" -> "mov"
+            "video/x-matroska" -> "mkv"
+            "application/pdf" -> "pdf"
+            "application/zip", "application/x-zip-compressed" -> "zip"
+            "text/plain" -> "txt"
+            "text/html" -> "html"
+            "application/json" -> "json"
+            else -> null
+        }
+        if (manual != null) return ".$manual"
+
+        val mimeExt = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(clean)
+        if (!mimeExt.isNullOrEmpty() && mimeExt != "bin") {
+            return "." + mimeExt.lowercase(java.util.Locale.US)
+        }
+        return null
+    }
+
     private fun extractExtension(contentDisposition: String?, url: String, mimeType: String?): String? {
         // Prioritas: nama file di Content-Disposition (paling akurat) → MIME → URL.
         // Urutan lama (MIME duluan) bikin file .apk jadi .zip karena server sering
@@ -519,12 +566,8 @@ class DownloadRepositoryImpl : DownloadRepository {
             }
         }
 
-        if (!mimeType.isNullOrBlank() && mimeType != "application/octet-stream") {
-            val mimeExt = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-            if (!mimeExt.isNullOrEmpty() && mimeExt != "bin") {
-                return "." + mimeExt.toLowerCase(java.util.Locale.US)
-            }
-        }
+        val mimeExt = extensionFromMimeType(mimeType)
+        if (mimeExt != null) return mimeExt
 
         try {
             val uri = android.net.Uri.parse(url)
@@ -538,30 +581,46 @@ class DownloadRepositoryImpl : DownloadRepository {
             }
         } catch (_: Exception) {}
 
+        // Some image URLs carry format in query params (e.g. ?format=jpg&name=large, ?fm=webp)
+        try {
+            val uri = android.net.Uri.parse(url)
+            val keys = listOf("format", "fm", "ext", "extension")
+            for (key in keys) {
+                val v = uri.getQueryParameter(key)?.lowercase(java.util.Locale.US)?.trim()
+                if (!v.isNullOrEmpty() && v.length in 2..5 && v.all { it.isLetterOrDigit() }) {
+                    return ".$v"
+                }
+            }
+        } catch (_: Exception) {}
+
         return null
     }
 
     private fun guessFileNameFromProbe(url: String, contentDisposition: String?, mimeType: String?, defaultName: String): String {
-        var fileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
-        if (fileName.isNullOrBlank() || fileName == "downloadfile.bin") {
+        val cleanMime = normalizeMimeType(mimeType)
+        var fileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, cleanMime ?: mimeType)
+        if (fileName.isNullOrBlank() || fileName == "downloadfile.bin" || fileName == "download.bin") {
             fileName = defaultName
         }
 
-        val ext = fileName.substringAfterLast('.', "").toLowerCase(java.util.Locale.US)
-        val needCorrection = ext == "bin" || ext.isEmpty()
+        val ext = fileName.substringAfterLast('.', "").lowercase(java.util.Locale.US)
+        val hasDot = fileName.contains('.')
+        val needCorrection = ext == "bin" || !hasDot || ext.isEmpty()
 
         if (needCorrection) {
-            val detectedExt = extractExtension(contentDisposition, url, mimeType)
+            val detectedExt = extractExtension(contentDisposition, url, cleanMime ?: mimeType)
             if (detectedExt != null) {
-                fileName = if (ext == "bin") {
+                fileName = if (ext == "bin" && hasDot) {
                     fileName.substring(0, fileName.length - 4) + detectedExt
                 } else {
-                    "$fileName$detectedExt"
+                    // Avoid double-dot when name ends with '.'
+                    fileName.trimEnd('.') + detectedExt
                 }
             }
         }
 
-        if ((mimeType == "application/vnd.android.package-archive" || url.toLowerCase(java.util.Locale.US).contains(".apk")) && !fileName.endsWith(".apk", ignoreCase = true)) {
+        val isApk = cleanMime == "application/vnd.android.package-archive" || url.lowercase(java.util.Locale.US).contains(".apk")
+        if (isApk && !fileName.endsWith(".apk", ignoreCase = true)) {
             val lastDot = fileName.lastIndexOf('.')
             fileName = if (lastDot != -1) {
                 fileName.substring(0, lastDot) + ".apk"
@@ -580,10 +639,11 @@ class DownloadRepositoryImpl : DownloadRepository {
         isSaf: Boolean,
         mimeType: String?
     ): String {
+        val cleanMime = normalizeMimeType(mimeType)
         return if (isSaf) {
             val treeUri = android.net.Uri.parse(subDir)
             val documentTree = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, treeUri)
-            val finalMime = mimeType ?: run {
+            val finalMime = cleanMime ?: run {
                 val ext = fileName.substringAfterLast('.', "").lowercase()
                 android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
             }

@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -570,17 +571,30 @@ internal fun MainBrowserWebsitesLayout(
                 tabs.forEachIndexed { idx, tab ->
                     val isTabStartPage = tab.url.isBlank() || tab.url == "about:blank" || tab.url == "yue://newtab"
                     if (!isTabStartPage) {
-                        val shouldRender = idx == activeTabIndex || tab.id == activeMediaSessionId
+                        val isActiveTab = idx == activeTabIndex
+                        val keepBackgroundPlay = if (tab.isPrivate) settings.isBackgroundPlayEnabledPrivate else settings.isBackgroundPlayEnabledNormal
+                        val isBackgroundMediaTab = !isActiveTab && tab.id == activeMediaSessionId && keepBackgroundPlay
+                        val shouldRender = isActiveTab || isBackgroundMediaTab
                         if (shouldRender) {
-                            Box(modifier = if (idx == activeTabIndex) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
+                            Box(
+                                modifier = if (isActiveTab) {
+                                    Modifier.fillMaxSize()
+                                } else {
+                                    // Keep background-media tab alive offscreen at real size so playback continues.
+                                    // (1dp/GONE can cause WebView/YouTube to pause media.)
+                                    Modifier.fillMaxSize().offset(x = (-5000).dp).alpha(0f)
+                                }
+                            ) {
                                 BrowserWebView(
                                     activeTab = tab,
                                     onReload = { tab.session.reload() },
-                                    onScrollChanged = { visible -> if (idx == activeTabIndex) onBottomBarVisibleChange(visible) },
-                                    isGone = idx != activeTabIndex || isFullscreenOverlayVisible || showWebLockOverlay,
+                                    onScrollChanged = { visible -> if (isActiveTab) onBottomBarVisibleChange(visible) },
+                                    isGone = if (isActiveTab) (isFullscreenOverlayVisible || showWebLockOverlay) else false,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                translateBar(tab, Modifier.fillMaxSize().zIndex(10f))
+                                if (isActiveTab) {
+                                    translateBar(tab, Modifier.fillMaxSize().zIndex(10f))
+                                }
                             }
                         }
                     }

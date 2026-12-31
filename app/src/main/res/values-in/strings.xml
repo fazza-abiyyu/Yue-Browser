@@ -134,6 +134,7 @@
     <string name="adblock_empty_domains">Belum ada domain yang diblokir</string>
     <string name="adblock_blocked_elements">Elemen yang diblokir</string>
     <string name="adblock_elements_summary">%1$d elemen di %2$d situs</string>
+    <string name="adblock_elements_sorted_newest">Diurutkan dari yang terbaru</string>
     <string name="adblock_empty_elements">Gunakan tombol Blokir di menu untuk menyembunyikan elemen.</string>
     <string name="adblock_private_domain_hint">Domain privat — ketuk untuk membuka</string>
     <string name="adblock_profile_title">Mode filter</string>

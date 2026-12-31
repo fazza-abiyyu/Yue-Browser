@@ -67,6 +67,46 @@ fun MainBrowserScreen(
     val activeMediaSessionId by MediaSessionManager.activeMediaSessionId.collectAsState()
 
     var showTabSwitcher by remember { mutableStateOf(false) }
+    val latestTabsForSwitcher by rememberUpdatedState(tabs)
+    val latestActiveIndexForSwitcher by rememberUpdatedState(activeTabIndex)
+    val latestSettingsForSwitcher by rememberUpdatedState(settings)
+    LaunchedEffect(showTabSwitcher) {
+        val tab = latestTabsForSwitcher.getOrNull(latestActiveIndexForSwitcher) ?: return@LaunchedEffect
+        val session = tab.session as? com.yue.browser.data.engine.SystemWebViewSession ?: return@LaunchedEffect
+        val keepPlaying = if (tab.isPrivate) latestSettingsForSwitcher.isBackgroundPlayEnabledPrivate else latestSettingsForSwitcher.isBackgroundPlayEnabledNormal
+        if (showTabSwitcher) {
+            if (!keepPlaying) {
+                session.onTabHidden()
+            }
+        } else {
+            // Resume active tab when returning from tab switcher.
+            session.onTabShown()
+        }
+    }
+
+    // Auto update check (once per 24h). Show notification once per version.
+    val updateContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        val ctx = updateContext
+        val appVersionName = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "1.0" } catch (_: Exception) { "1.0" }
+        if (!com.yue.browser.data.update.UpdateChecker.shouldAutoCheck(ctx)) return@LaunchedEffect
+        val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.yue.browser.data.update.UpdateChecker.checkForUpdate(appVersionName)
+        }
+        when (result) {
+            is com.yue.browser.data.update.UpdateCheckResult.UpdateAvailable -> {
+                com.yue.browser.data.update.UpdateChecker.markChecked(ctx, result.latestVersion)
+                if (result.latestVersion != com.yue.browser.data.update.UpdateChecker.getDismissedVersion(ctx)) {
+                    com.yue.browser.data.update.UpdateChecker.showUpdateNotification(ctx, result.latestVersion, appVersionName)
+                    com.yue.browser.data.update.UpdateChecker.dismissVersion(ctx, result.latestVersion)
+                }
+            }
+            is com.yue.browser.data.update.UpdateCheckResult.UpToDate -> {
+                com.yue.browser.data.update.UpdateChecker.markChecked(ctx, null)
+            }
+            com.yue.browser.data.update.UpdateCheckResult.Failed -> Unit
+        }
+    }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showMenuSheet by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }

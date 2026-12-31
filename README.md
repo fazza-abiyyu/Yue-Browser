@@ -22,14 +22,15 @@
 
 ## Features
 
-- **Remote Adblock Engine** — Modular adblock with remote policy sync via Yue-AdBlock Strategy Center, dynamic filter updates without app rebuild, host-level + cosmetic + cookie banner blocking, and redirect bypass for download links.
-- **Anti-Tracking & Security** — Block trackers and third-party cookies, mask browser fingerprints, enforce HTTPS-Only mode, enable Safe Browsing, and view detailed SSL certificates.
+- **Remote Adblock Engine** — Modular adblock with remote policy sync via Yue-AdBlock Strategy Center, dynamic filter updates, host-level + cosmetic + cookie-banner blocking, redirect bypass, and gambling-content scan for unknown domains.
+- **Privacy & Security** — Block trackers and third-party cookies, mask browser fingerprints, enforce HTTPS-Only mode, enable Safe Browsing, view detailed SSL certificates, and control camera/mic/location permissions with themed prompts.
 - **Background Media Playback** — Play video and audio in the background, even with the device locked, in both normal and private tabs.
-- **Hold to Speedup** — Press and hold anywhere on a playing video to instantly speed it up to 2x.
+- **Hold to Speedup & Media Menu** — Press and hold a playing video to speed it up to 2x, and long-press images/links for open/copy/download/share actions.
 - **Website & Incognito Lock** — Guard private tabs with Biometrics or Device PIN, and lock specific domains behind a custom PIN.
-- **Multi-Thread Downloader** — Split downloads into parallel byte-range chunks for faster transfer rates.
-- **Anti Open-in-App** — Prevent sites from hijacking navigation to force-launch third-party native apps.
+- **Smart Downloads** — Multi-threaded downloader (parallel byte-range chunks), blob/data URL support, and robust filename/MIME detection.
+- **External App Protection** — Prompt before opening other apps and block ambiguous external-app redirects by default.
 - **Encrypted Backups** — Back up settings, bookmarks, and passwords with AES-256-GCM using PBKDF2-derived keys.
+- **In-App Update Check** — Check the latest GitHub release from Settings → About.
 
 ---
 

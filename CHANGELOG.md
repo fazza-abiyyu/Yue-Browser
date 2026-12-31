@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.17] - 2026-12-31
+
+### Changed
+- Adblock blocked-elements list now shows newest picked domains/selectors first, with an i18n sort hint.
+- Update check now runs automatically at most once per 24 hours and shows a one-time notification when a newer version is available (no repeated popup on every launch; manual check in Settings remains).
+
+### Fixed
+- Long-press image/link "Download" now infers file extensions more reliably (MIME type normalization and URL query hints like `format`/`fm`/`ext`).
+- Background playback (when enabled) no longer pauses when switching to another existing tab.
+- When background playback is disabled, media pauses when opening the tab switcher and resumes when returning.
+
 ## [1.1.16] - 2026-12-23
 
 ### Added

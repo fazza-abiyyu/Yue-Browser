@@ -134,6 +134,7 @@
     <string name="adblock_empty_domains">No domains blocked yet</string>
     <string name="adblock_blocked_elements">Blocked Elements</string>
     <string name="adblock_elements_summary">%1$d elements on %2$d sites</string>
+    <string name="adblock_elements_sorted_newest">Sorted by newest</string>
     <string name="adblock_empty_elements">Use the Block button in the menu to hide elements.</string>
     <string name="adblock_private_domain_hint">Private domain — tap to unlock</string>
     <string name="adblock_profile_title">Filtering mode</string>

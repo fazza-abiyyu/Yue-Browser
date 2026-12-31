@@ -237,8 +237,7 @@ object LongPressMediaMenu {
 
     private fun downloadMedia(context: Context, webView: WebView, url: String) {
         try {
-            val fileName = url.substringAfterLast('/').substringBefore('?')
-                .ifBlank { "download" }
+            val fileName = guessDownloadFileName(url)
             val cookies = try {
                 android.webkit.CookieManager.getInstance().getCookie(url)
             } catch (_: Exception) { null }
@@ -255,5 +254,57 @@ object LongPressMediaMenu {
         } catch (e: Exception) {
             Toast.makeText(context, context.getString(R.string.download_failed_with_reason, e.message ?: ""), Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun guessDownloadFileName(url: String): String {
+        // 1) Best-effort from URL path/query using platform logic.
+        val fromUrlUtil = try {
+            android.webkit.URLUtil.guessFileName(url, null, null)
+        } catch (_: Exception) {
+            null
+        }
+
+        val candidate = fromUrlUtil
+            ?.takeIf { it.isNotBlank() && it != "downloadfile.bin" && it != "download.bin" }
+            ?: url.substringAfterLast('/').substringBefore('?').substringBefore('#').ifBlank { "download" }
+
+        // 2) If it already has a plausible extension, keep it.
+        val ext = candidate.substringAfterLast('.', "")
+        val hasExt = candidate.contains('.') && ext.length in 2..5 && ext.all { it.isLetterOrDigit() }
+        if (hasExt) return candidate
+
+        // 3) Try common query params used by image CDNs (e.g. Twitter: ?format=jpg&name=large)
+        val queryExt = try {
+            val uri = android.net.Uri.parse(url)
+            listOf("format", "fm", "ext", "extension")
+                .firstNotNullOfOrNull { key ->
+                    uri.getQueryParameter(key)
+                        ?.lowercase(java.util.Locale.US)
+                        ?.trim()
+                        ?.takeIf { v -> v.length in 2..5 && v.all { it.isLetterOrDigit() } }
+                }
+        } catch (_: Exception) {
+            null
+        }
+        if (!queryExt.isNullOrEmpty()) {
+            val base = candidate.ifBlank { "image" }.trimEnd('.')
+            return "$base.$queryExt"
+        }
+
+        // 4) Try MimeTypeMap from URL (works when URL has a recognizable extension pattern)
+        val mimeFromUrl = try {
+            val extFromUrl = android.webkit.MimeTypeMap.getFileExtensionFromUrl(url)
+            if (!extFromUrl.isNullOrBlank()) extFromUrl else null
+        } catch (_: Exception) {
+            null
+        }
+        if (!mimeFromUrl.isNullOrEmpty()) {
+            val base = candidate.ifBlank { "download" }.trimEnd('.')
+            return "$base.${mimeFromUrl.lowercase(java.util.Locale.US)}"
+        }
+
+        // 5) Fallback: return clean base name without fake extension.
+        // DownloadRepositoryImpl will probe Content-Type/Content-Disposition and append extension.
+        return candidate.ifBlank { "download" }.trimEnd('.')
     }
 }

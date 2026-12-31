@@ -391,6 +391,7 @@ class SystemWebViewSession(
     }
 
     internal var settingsJob: kotlinx.coroutines.Job? = null
+    @Volatile internal var wasPausedByTabSwitch: Boolean = false
 
     override fun onTabHidden() {
         // Picker yang tertinggal di tab tersembunyi membuat halaman itu mati setelah
@@ -406,7 +407,16 @@ class SystemWebViewSession(
             }
         }
         try {
-            webViewInstance.onPause()
+            val settings = settingsRepository.settingsFlow.value
+            val keepPlaying = if (isPrivate) settings.isBackgroundPlayEnabledPrivate else settings.isBackgroundPlayEnabledNormal
+            android.util.Log.d("YueMedia", "onTabHidden id=$id isPrivate=$isPrivate keepPlaying=$keepPlaying")
+            if (!keepPlaying) {
+                webViewInstance.onPause()
+                wasPausedByTabSwitch = true
+            } else {
+                // Jika background play aktif, jangan panggil webView.onPause() karena bisa menghentikan media.
+                wasPausedByTabSwitch = false
+            }
         } catch (e: Exception) {
             android.util.Log.w("SystemWebViewSession", "onTabHidden failed", e)
         }
@@ -414,7 +424,13 @@ class SystemWebViewSession(
 
     override fun onTabShown() {
         try {
-            webViewInstance.onResume()
+            android.util.Log.d("YueMedia", "onTabShown id=$id wasPausedByTabSwitch=$wasPausedByTabSwitch")
+            if (wasPausedByTabSwitch) {
+                webViewInstance.onResume()
+                wasPausedByTabSwitch = false
+            }
+            // If not paused by tab switch (e.g. background play enabled), avoid onResume()
+            // because it can disturb media playback in other WebViews.
         } catch (e: Exception) {
             android.util.Log.w("SystemWebViewSession", "onTabShown failed", e)
         }

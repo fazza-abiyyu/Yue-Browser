@@ -12,25 +12,18 @@ The adblock system uses a three-layer modular architecture:
 |-------|---------------|------------|
 | **Strategy (BE)** | Policy profiles, filter rules, metadata versioning | Yue-AdBlock (Bun + Elysia on Vercel) |
 | **Rules** | Filter data — domain lists, cosmetic selectors, exceptions | `easylist.txt`, `abpindo.txt`, `ad_domains.txt`, `cosmetic_selectors.txt` |
-| **Engine (Android)** | Native adblock implementation | `AdBlockEngine`, `HostBlocker`, `CosmeticService`, `RedirectService` |
+| **Engine (Android)** | Native adblock implementation | `AdBlockEngine`, `HostBlocker`, `BlockingService`, `CosmeticService`, `RedirectService` |
 
-### Policy Profiles
+### Policy Sync
 
-Four profiles available, fetched from the Strategy Center:
-
-| Profile | Description |
-|---------|-------------|
-| **Balanced** | Default — blocks trackers and ads, allows non-intrusive formats |
-| **Aggressive** | Maximum blocking — includes all lists, skips redirects, blocks cookie banners |
-| **Minimal** | Lightweight — only blocks known malicious domains |
-| **Strict** | Maximum blocking, specialized for risky sites in Indonesian context |
+The app syncs adblock policy and filter rules from the Strategy Center. Policy selection is controlled server-side (default policy); the app applies the synced policy during startup/periodic sync (with cooldown). This keeps rule updates and policy changes deployable without rebuilding the app.
 
 ---
 
 ## 2. Remote Sync Flow
 
 ```
-App Opens (≥6h cooldown since last sync)
+App Opens (cooldown-gated sync)
   │
   ├─ GET /adblock/metadata
   │   └─ Compare rule hashes with locally cached versions
@@ -38,10 +31,10 @@ App Opens (≥6h cooldown since last sync)
   ├─ For each changed rule:
   │   └─ GET /adblock/rules/{ruleName} → save to device storage
   │
-  ├─ GET /adblock/policy?profile={active}
+  ├─ GET /adblock/policy?profile={default}
   │   └─ Parse policy → apply to engine (blocking level, features, thresholds)
   │
-  └─ Mark sync complete → next sync in 6 hours
+  └─ Mark sync complete → next sync after cooldown
 ```
 
 **Key Classes:**
@@ -51,7 +44,7 @@ App Opens (≥6h cooldown since last sync)
 - [`StrategyStore.kt`](../app/src/main/java/com/yue/browser/data/adblock/config/StrategyStore.kt) — Persists policy and rule hashes to SharedPreferences
 - [`AdBlockEngine.kt`](../app/src/main/java/com/yue/browser/data/adblock/AdBlockEngine.kt) — Facade that initializes sync and applies rules to services
 
-**BE Endpoints:**
+**BE Endpoints (used/available):**
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -71,7 +64,8 @@ Blocks ad/tracker domains at the network request level by intercepting `shouldIn
 **Key Classes:**
 
 - [`HostBlocker.kt`](../app/src/main/java/com/yue/browser/data/adblock/engine/HostBlocker.kt) — Parses `easylist.txt` and `abpindo.txt` domain patterns (`||domain.com^`, `|https://domain.com/`) into a lookup set
-- [`SystemWebViewClient.kt`](../app/src/main/java/com/yue/browser/data/engine/SystemWebViewClient.kt) — Calls `hostBlocker.isHostBlocked(url)` before allowing request
+- [`BlockingService.kt`](../app/src/main/java/com/yue/browser/data/adblock/service/BlockingService.kt) — Applies host/block decisions and policy checks
+- [`SystemWebViewClient.kt`](../app/src/main/java/com/yue/browser/data/engine/SystemWebViewClient.kt) — Intercepts requests/navigation and applies blocking decisions
 
 ```kotlin
 if (adBlockEngine.isHostBlocked(request.url)) {
@@ -93,7 +87,8 @@ Hides ads via CSS injection and dynamic JavaScript removal without destroying DO
 
 **Key Classes:**
 
-- [`CosmeticService.kt`](../app/src/main/java/com/yue/browser/data/adblock/engine/CosmeticService.kt) — Manages CSS/JS ad hiding lifecycle
+- [`CosmeticService.kt`](../app/src/main/java/com/yue/browser/data/adblock/service/CosmeticService.kt) — Manages CSS/JS ad hiding lifecycle
+- [`CosmeticFilterEngine.kt`](../app/src/main/java/com/yue/browser/data/adblock/engine/CosmeticFilterEngine.kt) — Selector matching/filtering engine
 - [`AdRemovalScripts.kt`](../app/src/main/java/com/yue/browser/data/adblock/engine/AdRemovalScripts.kt) — JavaScript injection payloads
 - [`CookieBannerRemover.kt`](../app/src/main/java/com/yue/browser/data/adblock/engine/CookieBannerRemover.kt) — Specialized cookie consent banner handling
 
@@ -136,6 +131,27 @@ A developer-style interface that lets users tap any element on a webpage, highli
 // Saved as JSON in SharedPreferences
 sharedPreferences.getString("blocked_css_selectors", "{}")
 ```
+
+---
+
+## 7. Gambling Content Scan (Unknown Domains)
+
+For domains not already matched by host blocking, Yue can scan rendered page content and prompt the user when the page looks like a gambling landing/register page.
+
+**Behavior:**
+- Runs content-based detection (multilingual signals: ID/MS/EN/ZH/TH/VI/MY, etc.) after page render.
+- Distinguishes gambling landing/register pages from editorial/news pages that merely mention gambling.
+- Shows a themed Block/Allow prompt (`JudolPromptDialog`) when confidence is high enough.
+- User decisions are local (block/allow). Optional reporting sends only host/path/signals metadata (see host-report design).
+
+**Key Classes:**
+
+- [`JudolContentScanner.kt`](../app/src/main/java/com/yue/browser/data/adblock/JudolContentScanner.kt) — Extracts page features and scores gambling vs editorial signals
+- [`JudolReportQueue.kt`](../app/src/main/java/com/yue/browser/data/adblock/JudolReportQueue.kt) — Queues optional host-report submissions
+- [`SiteBlockingChecker.kt`](../app/src/main/java/com/yue/browser/data/adblock/SiteBlockingChecker.kt) — Domain/block checks used by request/navigation flow
+- [`JudolPromptDialog.kt`](../app/src/main/java/com/yue/browser/presentation/ui/components/JudolPromptDialog.kt) — User-facing Block/Allow prompt
+
+See also: [`host-report-design.md`](./host-report-design.md).
 
 ---
 

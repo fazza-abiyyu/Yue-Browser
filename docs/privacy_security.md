@@ -24,7 +24,7 @@ Locks specific web domains behind a user-defined app PIN. When loading a locked 
 
 ## 3. Anti-Tracking Shield
 
-Mitigates web fingerprinting, blocks third-party tracking cookies, and manages referrer fields.
+Mitigates web fingerprinting, blocks third-party tracking cookies, and manages referrer/Do Not Track behavior.
 
 **Key Sources:**
 
@@ -39,7 +39,27 @@ Mitigates web fingerprinting, blocks third-party tracking cookies, and manages r
   - Injects a custom `navigator.userAgentData` object.
   - Fills empty hardware listings for enumerating device queries.
 
-## 4. Advanced Security Diagnostics
+## 4. Site Permissions & Runtime Prompts
+
+Camera, microphone, and location access are controlled per site and surfaced through a Yue-themed permission prompt dialog (EN/ID) instead of the raw WebView prompt.
+
+**Key Sources:**
+
+- [`SitePermissionPrompt.kt`](../app/src/main/java/com/yue/browser/data/engine/SitePermissionPrompt.kt) — Prompt request model/handling
+- [`SystemWebChromeClient.kt`](../app/src/main/java/com/yue/browser/data/engine/SystemWebChromeClient.kt) — Intercepts WebView permission requests
+- [`SitePermissionPromptDialog.kt`](../app/src/main/java/com/yue/browser/presentation/ui/components/SitePermissionPromptDialog.kt) — Compose UI for allow/deny prompt
+- [`SiteSettingsDialog.kt`](../app/src/main/java/com/yue/browser/presentation/ui/components/SiteSettingsDialog.kt) — Per-site overrides and reset
+
+## 5. External App Redirect Protection
+
+Before opening another app from a web link/intent, Yue shows a confirmation prompt. Ambiguous external-app redirects are blocked by default to reduce hijacking/deeplink abuse.
+
+**Key Sources:**
+
+- [`SystemWebViewClient.kt`](../app/src/main/java/com/yue/browser/data/engine/SystemWebViewClient.kt) — Detects external-app/navigation handoff cases
+- [`ExternalAppPromptDialog.kt`](../app/src/main/java/com/yue/browser/presentation/ui/components/ExternalAppPromptDialog.kt) — User confirmation dialog
+
+## 6. Advanced Security Diagnostics
 
 Safe Browsing warn pages, detailed SSL certificate listings, and connection type checking.
 

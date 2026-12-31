@@ -274,6 +274,14 @@ fun AdblockFiltersScreen(
 
             // CSS selectors
             item { SectionLabel(stringResource(R.string.adblock_blocked_elements)) }
+            item {
+                Text(
+                    text = stringResource(R.string.adblock_elements_sorted_newest),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp)
+                )
+            }
             val cssSelectors = settings.blockedCssSelectors
             val cssCount = cssSelectors.values.sumOf { it.size }
             val domainCount = cssSelectors.keys.size
@@ -287,7 +295,8 @@ fun AdblockFiltersScreen(
                         modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp)
                     )
                 }
-                cssSelectors.toSortedMap().forEach { (domain, selectors) ->
+                // Tampilkan terbaru di atas (domain/selector yang baru ditambahkan muncul paling atas)
+                cssSelectors.entries.toList().asReversed().forEach { (domain, selectors) ->
                     val isMasked = domain in settings.privateBlockedCssDomains && domain !in unlockedPrivateDomains
                     if (isMasked) {
                         item {
@@ -344,7 +353,7 @@ fun AdblockFiltersScreen(
                                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
                         )
                     }
-                    selectors.forEach { selector ->
+                    selectors.asReversed().forEach { selector ->
                         item {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
